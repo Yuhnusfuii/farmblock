@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Farm Block Bot</string>
+    <string name="accessibility_label">Farm Block Bot</string>
+    <string name="accessibility_description">Chụp màn hình và thực hiện thao tác kéo để tự giải câu đố Farm Block. / Takes screenshots and performs drag gestures to solve Farm Block puzzles. Only active when you press Auto or Step.</string>
+    <string name="permissions_title">Quyền / Permissions</string>
+    <string name="overlay_permission">Hiển thị trên ứng dụng khác / Overlay</string>
+    <string name="accessibility_permission">Dịch vụ trợ năng / Accessibility service</string>
+    <string name="grant">Cấp quyền / Grant</string>
+    <string name="open_settings">Mở cài đặt / Open settings</string>
+    <string name="settings_title">Cài đặt / Settings</string>
+    <string name="grid_size">Kích thước lưới (cột x hàng) / Grid size (cols x rows)</string>
+    <string name="drag_duration">Thời gian kéo / Drag duration</string>
+    <string name="step_delay">Độ trễ mỗi bước / Step delay</string>
+    <string name="test_title">Thử trên ảnh chụp / Test on screenshot</string>
+    <string name="test_hint">Chọn một ảnh chụp màn hình Farm Block để kiểm tra nhận diện và lời giải. / Pick a Farm Block screenshot to check detection and the solution.</string>
+    <string name="pick_screenshot">Chọn ảnh / Pick screenshot</string>
+    <string name="run_sample">Level 9 mẫu / Sample level 9</string>
+    <string name="bot_title">Bot nổi / Floating bot</string>
+    <string name="start_bot">Bật bot nổi / Start floating bot</string>
+    <string name="stop_bot">Tắt bot / Stop bot</string>
+    <string name="bot_hint">Mở game Farm Block, đặt bảng điều khiển nổi tránh khỏi bàn chơi, rồi bấm Auto hoặc Step. / Open Farm Block, keep the floating panel away from the board, then press Auto or Step.</string>
+</resources>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.FarmBlockBot" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#2E7D32</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#B9F6CA</item>
+        <item name="colorSecondary">#8D6E63</item>
+        <item name="colorTertiary">#F9A825</item>
+    </style>
+</resources>

@@ -1,0 +1,480 @@
+package com.farmblock.bot.solver
+
+/**
+ * Memory-compact A* solver.
+ *
+ * Rules:
+ *  - A movable block slides 1..k cells in one direction allowed by its [AxisConstraint] as long as it
+ *    stays inside the board and does not overlap another block. Fixed blocks (stones) never move.
+ *  - A block exits through a [Gate] when the colors match, the gate's edge direction is allowed by the
+ *    block's constraint, every cell of the block lies inside the gate's index range along that edge,
+ *    and the straight path from each cell to the edge is free of other blocks.
+ *  - Goal: every non-fixed block has exited.
+ *
+ * Search:
+ *  - Cost = number of moves. Heuristic h = Σ over remaining movable blocks of (1 + 1 if the block is
+ *    not aligned with any matching gate). Admissible and consistent → phase 1 (plain A*) is optimal.
+ *  - Exit-first pruning: if any block can exit, that exit is the only successor. Removing a block
+ *    never restricts the others, so completeness and optimality are preserved.
+ *  - Canonical state hashing: interchangeable blocks (same color, shape, constraint) are stored in
+ *    sorted order, so permutations of identical blocks are the same state.
+ *  - If the optimal search exceeds its budget, phase 2 runs weighted A* (f = g + w·h') with a more
+ *    informative (inadmissible) heuristic to find *a* solution quickly.
+ */
+class PuzzleSolver(
+    private val maxStates: Int = 3_000_000,
+    private val timeoutMs: Long = 20_000,
+    private val optimalBudget: Int = 600_000,
+) {
+    data class Result(
+        val solved: Boolean,
+        val moves: List<Move>,
+        val statesExplored: Int,
+        val timeMs: Long,
+        val message: String,
+        val optimal: Boolean = false,
+    )
+
+    // ---------------------------------------------------------------- public helpers
+
+    /** All legal moves of [board] (without exit-first pruning). */
+    fun legalMoves(board: BoardState): List<Move> {
+        val ctx = Context(board)
+        val pos = ctx.initialPositions()
+        val occ = ctx.occupancy(pos)
+        val out = ArrayList<Move>()
+        for (i in ctx.movable) {
+            for (g in ctx.gatesFor[i]) if (ctx.canExit(i, pos[i], g, occ)) out += Move(ctx.blocks[i].id, 0, 0, g.edge)
+            ctx.forEachSlide(i, pos[i], occ) { dr, dc -> out += Move(ctx.blocks[i].id, dr, dc) }
+        }
+        return out
+    }
+
+    fun isLegal(board: BoardState, move: Move): Boolean = legalMoves(board).contains(move)
+
+    /** Returns the next move of an optimal/near-optimal solution, or null if unsolved. */
+    fun nextMove(board: BoardState): Move? = solve(board).moves.firstOrNull()
+
+    // ---------------------------------------------------------------- search
+
+    fun solve(board: BoardState): Result {
+        val start = System.currentTimeMillis()
+        val problems = board.validate()
+        if (problems.isNotEmpty()) return Result(false, emptyList(), 0, 0, "Invalid board: " + problems.joinToString("; "))
+        if (board.isSolved) return Result(true, emptyList(), 0, 0, "Already solved", optimal = true)
+
+        val ctx = Context(board)
+        val unexitable = ctx.movable.filter { ctx.gatesFor[it].isEmpty() }
+        if (unexitable.isNotEmpty()) {
+            return Result(false, emptyList(), 0, 0, "No matching gate for blocks ${unexitable.map { ctx.blocks[it].id }}")
+        }
+
+        val deadline = start + timeoutMs
+        val p1 = search(ctx, weight = 1, informed = false, budget = minOf(optimalBudget, maxStates), deadline = deadline)
+        if (p1.moves != null) {
+            return Result(true, compact(p1.moves), p1.expanded, System.currentTimeMillis() - start, "Solved (optimal)", optimal = true)
+        }
+        if (p1.exhausted) {
+            return Result(false, emptyList(), p1.expanded, System.currentTimeMillis() - start, "No solution exists")
+        }
+        val p2 = search(ctx, weight = 3, informed = true, budget = maxStates - p1.expanded, deadline = deadline)
+        val total = p1.expanded + p2.expanded
+        val ms = System.currentTimeMillis() - start
+        return when {
+            p2.moves != null -> Result(true, compact(p2.moves), total, ms, "Solved (weighted A*)")
+            p2.exhausted -> Result(false, emptyList(), total, ms, "No solution exists")
+            System.currentTimeMillis() >= deadline -> Result(false, emptyList(), total, ms, "Timeout after ${timeoutMs}ms")
+            else -> Result(false, emptyList(), total, ms, "State limit reached ($maxStates)")
+        }
+    }
+
+    /**
+     * Merges consecutive slides of the same block along the same axis (e.g. DOWN 2 + DOWN 1 -> DOWN 3,
+     * RIGHT 3 + LEFT 1 -> RIGHT 2). The merged slide sweeps a subset of cells that were already free.
+     */
+    fun compact(moves: List<Move>): List<Move> {
+        val out = ArrayList<Move>()
+        for (m in moves) {
+            val last = out.lastOrNull()
+            if (last != null && !last.isExit && !m.isExit && last.blockId == m.blockId &&
+                ((last.dr == 0 && m.dr == 0) || (last.dc == 0 && m.dc == 0))
+            ) {
+                out.removeAt(out.size - 1)
+                val merged = Move(m.blockId, last.dr + m.dr, last.dc + m.dc)
+                if (merged.dr != 0 || merged.dc != 0) out += merged
+            } else {
+                out += m
+            }
+        }
+        return out
+    }
+
+    private class SearchOutcome(val moves: List<Move>?, val expanded: Int, val exhausted: Boolean)
+
+    private fun search(ctx: Context, weight: Int, informed: Boolean, budget: Int, deadline: Long): SearchOutcome {
+        val n = ctx.n
+        val store = StateStore(n)
+        val queue = BucketQueue()
+
+        val init = ctx.initialPositions()
+        ctx.canonicalize(init)
+        val root = store.insert(init, parent = -1, move = 0, g = 0)
+        queue.push(weight * ctx.h(init, informed), root)
+
+        var expanded = 0
+        val pos = IntArray(n)
+        while (true) {
+            val node = queue.pop()
+            if (node < 0) return SearchOutcome(null, expanded, exhausted = true)
+            store.read(node, pos)
+            val g = store.g(node)
+            if (store.closed(node)) continue
+            store.close(node)
+            if (ctx.remaining(pos) == 0) return SearchOutcome(store.path(node, ctx), expanded, exhausted = false)
+            if (++expanded >= budget) return SearchOutcome(null, expanded, exhausted = false)
+            if ((expanded and 0x3FF) == 0 && System.currentTimeMillis() > deadline) {
+                return SearchOutcome(null, expanded, exhausted = false)
+            }
+
+            val occ = ctx.occupancy(pos)
+            val ng = g + 1
+
+            fun push(blockIdx: Int, dr: Int, dc: Int, edgeOrd: Int) {
+                val tmp = pos.copyOf()
+                tmp[blockIdx] = if (edgeOrd >= 0) -1 else pos[blockIdx] + dr * ctx.cols + dc
+                ctx.canonicalize(tmp)
+                val move = encodeMove(blockIdx, dr, dc, edgeOrd)
+                val existing = store.find(tmp)
+                if (existing >= 0) {
+                    if (store.g(existing) <= ng) return
+                    store.update(existing, node, move, ng) // found a cheaper path → reopen
+                    queue.push(ng + weight * ctx.h(tmp, informed), existing)
+                } else {
+                    val idx = store.insert(tmp, node, move, ng)
+                    queue.push(ng + weight * ctx.h(tmp, informed), idx)
+                }
+            }
+
+            // exit-first pruning
+            var exited = false
+            loop@ for (i in ctx.movable) {
+                if (pos[i] < 0) continue
+                for (gate in ctx.gatesFor[i]) {
+                    if (ctx.canExit(i, pos[i], gate, occ)) {
+                        push(i, 0, 0, gate.edge.ordinal); exited = true; break@loop
+                    }
+                }
+            }
+            if (exited) continue
+
+            for (i in ctx.movable) {
+                if (pos[i] < 0) continue
+                ctx.forEachSlide(i, pos[i], occ) { dr, dc -> push(i, dr, dc, -1) }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- move encoding
+
+    private fun encodeMove(blockIdx: Int, dr: Int, dc: Int, edgeOrd: Int): Int =
+        (blockIdx shl 16) or ((edgeOrd + 1) shl 12) or ((dr + 32) shl 6) or (dc + 32)
+
+    // ---------------------------------------------------------------- static context
+
+    /** Position of a block = linear index (r * cols + c) of its bounding-box anchor (minR, minC); -1 = exited. */
+    private class Context(board: BoardState) {
+        val rows = board.rows
+        val cols = board.cols
+        val blocks = board.blocks
+        val n = blocks.size
+        val offR: Array<IntArray> = Array(n) { i -> blocks[i].cells.map { it.r - blocks[i].minR }.toIntArray() }
+        val offC: Array<IntArray> = Array(n) { i -> blocks[i].cells.map { it.c - blocks[i].minC }.toIntArray() }
+        val gatesFor: Array<List<Gate>> = Array(n) { i ->
+            val b = blocks[i]
+            board.gates.filter { it.color == b.color && b.constraint.allows(it.edge.dr, it.edge.dc) }
+        }
+        val movable: IntArray = blocks.indices.filter { !blocks[it].isFixed }.toIntArray()
+
+        /** group id per block; blocks in the same group are interchangeable. */
+        val groupOf = IntArray(n)
+        val groups: List<IntArray>
+
+        init {
+            require(rows * cols < 127) { "Board too large for compact encoding (${rows}x$cols)" }
+            val map = blocks.indices.groupBy { i ->
+                listOf(blocks[i].color, blocks[i].constraint, blocks[i].isFixed, blocks[i].normalizedShape())
+            }
+            map.values.forEachIndexed { gi, members -> members.forEach { groupOf[it] = gi } }
+            groups = map.values.filter { it.size > 1 }.map { it.toIntArray() }
+        }
+
+        fun initialPositions(): IntArray = IntArray(n) { i -> blocks[i].minR * cols + blocks[i].minC }
+
+        fun canonicalize(pos: IntArray) {
+            for (grp in groups) {
+                val vals = IntArray(grp.size) { pos[grp[it]] }
+                vals.sort()
+                for (k in grp.indices) pos[grp[k]] = vals[k]
+            }
+        }
+
+        fun remaining(pos: IntArray): Int {
+            var c = 0
+            for (i in movable) if (pos[i] >= 0) c++
+            return c
+        }
+
+        fun aligned(i: Int, p: Int): Boolean {
+            val r0 = p / cols
+            val c0 = p % cols
+            gate@ for (g in gatesFor[i]) {
+                for (j in offR[i].indices) {
+                    val idx = if (g.edge.isHorizontalEdge) c0 + offC[i][j] else r0 + offR[i][j]
+                    if (!g.covers(idx)) continue@gate
+                }
+                return true
+            }
+            return false
+        }
+
+        /** Admissible heuristic, or – when [informed] – an inadmissible one that also counts blockers. */
+        fun h(pos: IntArray, informed: Boolean): Int {
+            var h = 0
+            val occ = if (informed) occupancy(pos) else null
+            for (i in movable) {
+                val p = pos[i]
+                if (p < 0) continue
+                h += 1
+                if (!aligned(i, p)) h += 1
+                if (occ != null) h += minBlockers(i, p, occ)
+            }
+            return h
+        }
+
+        /** Minimum number of distinct blocks in the way between block i and any matching gate edge. */
+        private fun minBlockers(i: Int, p: Int, occ: IntArray): Int {
+            val r0 = p / cols
+            val c0 = p % cols
+            var best = Int.MAX_VALUE
+            for (g in gatesFor[i]) {
+                val seen = HashSet<Int>()
+                for (j in offR[i].indices) {
+                    var rr = r0 + offR[i][j] + g.edge.dr
+                    var cc = c0 + offC[i][j] + g.edge.dc
+                    while (rr in 0 until rows && cc in 0 until cols) {
+                        val o = occ[rr * cols + cc]
+                        if (o != -1 && o != i) seen += o
+                        rr += g.edge.dr; cc += g.edge.dc
+                    }
+                }
+                if (seen.size < best) best = seen.size
+            }
+            return if (best == Int.MAX_VALUE) 0 else best
+        }
+
+        fun occupancy(pos: IntArray): IntArray {
+            val occ = IntArray(rows * cols) { -1 }
+            for (i in 0 until n) {
+                val p = pos[i]
+                if (p < 0) continue
+                val r0 = p / cols
+                val c0 = p % cols
+                for (k in offR[i].indices) occ[(r0 + offR[i][k]) * cols + c0 + offC[i][k]] = i
+            }
+            return occ
+        }
+
+        inline fun forEachSlide(i: Int, p: Int, occ: IntArray, emit: (Int, Int) -> Unit) {
+            val r0 = p / cols
+            val c0 = p % cols
+            val constraint = blocks[i].constraint
+            for (e in DIRS) {
+                if (!constraint.allows(e[0], e[1])) continue
+                var k = 1
+                while (true) {
+                    val dr = e[0] * k
+                    val dc = e[1] * k
+                    var ok = true
+                    for (j in offR[i].indices) {
+                        val r = r0 + offR[i][j] + dr
+                        val c = c0 + offC[i][j] + dc
+                        if (r < 0 || r >= rows || c < 0 || c >= cols) { ok = false; break }
+                        val o = occ[r * cols + c]
+                        if (o != -1 && o != i) { ok = false; break }
+                    }
+                    if (!ok) break
+                    emit(dr, dc)
+                    k++
+                }
+            }
+        }
+
+        fun canExit(i: Int, p: Int, gate: Gate, occ: IntArray): Boolean {
+            val r0 = p / cols
+            val c0 = p % cols
+            val edge = gate.edge
+            for (j in offR[i].indices) {
+                val r = r0 + offR[i][j]
+                val c = c0 + offC[i][j]
+                if (!gate.covers(if (edge.isHorizontalEdge) c else r)) return false
+                var rr = r + edge.dr
+                var cc = c + edge.dc
+                while (rr in 0 until rows && cc in 0 until cols) {
+                    val o = occ[rr * cols + cc]
+                    if (o != -1 && o != i) return false
+                    rr += edge.dr; cc += edge.dc
+                }
+            }
+            return true
+        }
+
+        companion object {
+            val DIRS = arrayOf(intArrayOf(-1, 0), intArrayOf(1, 0), intArrayOf(0, -1), intArrayOf(0, 1))
+        }
+    }
+
+    // ---------------------------------------------------------------- compact storage
+
+    /** Byte-packed states + open-addressing hash set keyed by state contents. */
+    private class StateStore(private val n: Int) {
+        private var data = ByteArray(n * 4096)
+        private var parent = IntArray(4096)
+        private var move = IntArray(4096)
+        private var gArr = IntArray(4096)
+        private var closedBits = java.util.BitSet()
+        private var size = 0
+        private var table = IntArray(1 shl 14) { -1 }
+
+        fun g(idx: Int) = gArr[idx]
+        fun closed(idx: Int) = closedBits[idx]
+        fun close(idx: Int) = closedBits.set(idx)
+
+        fun read(idx: Int, out: IntArray) {
+            val base = idx * n
+            for (k in 0 until n) out[k] = data[base + k].toInt()
+        }
+
+        private fun hash(pos: IntArray): Int {
+            var h = 0x2545F491
+            for (v in pos) h = (h xor (v + 1)) * 0x01000193
+            return h xor (h ushr 15)
+        }
+
+        private fun equalsAt(idx: Int, pos: IntArray): Boolean {
+            val base = idx * n
+            for (k in 0 until n) if (data[base + k].toInt() != pos[k]) return false
+            return true
+        }
+
+        fun find(pos: IntArray): Int {
+            val mask = table.size - 1
+            var slot = hash(pos) and mask
+            while (true) {
+                val idx = table[slot]
+                if (idx < 0) return -1
+                if (equalsAt(idx, pos)) return idx
+                slot = (slot + 1) and mask
+            }
+        }
+
+        fun insert(pos: IntArray, parent: Int, move: Int, g: Int): Int {
+            if (size == this.parent.size) grow()
+            if (size * 2 >= table.size) rehash()
+            val idx = size++
+            val base = idx * n
+            for (k in 0 until n) data[base + k] = pos[k].toByte()
+            this.parent[idx] = parent; this.move[idx] = move; gArr[idx] = g
+            val mask = table.size - 1
+            var slot = hash(pos) and mask
+            while (table[slot] >= 0) slot = (slot + 1) and mask
+            table[slot] = idx
+            return idx
+        }
+
+        fun update(idx: Int, parent: Int, move: Int, g: Int) {
+            this.parent[idx] = parent; this.move[idx] = move; gArr[idx] = g
+            closedBits.clear(idx)
+        }
+
+        private fun grow() {
+            val cap = parent.size * 2
+            data = data.copyOf(cap * n)
+            parent = parent.copyOf(cap); move = move.copyOf(cap); gArr = gArr.copyOf(cap)
+        }
+
+        private fun rehash() {
+            val newTable = IntArray(table.size * 2) { -1 }
+            val mask = newTable.size - 1
+            val tmp = IntArray(n)
+            for (idx in 0 until size) {
+                read(idx, tmp)
+                var slot = hash(tmp) and mask
+                while (newTable[slot] >= 0) slot = (slot + 1) and mask
+                newTable[slot] = idx
+            }
+            table = newTable
+        }
+
+        /**
+         * Rebuilds the real move list. Stored states are canonical, so the moved block index is mapped
+         * back to the physical block (same group, same anchor) while replaying from the initial board.
+         */
+        fun path(end: Int, ctx: Context): List<Move> {
+            val chain = ArrayList<Int>()
+            var cur = end
+            while (parent[cur] >= 0) { chain += cur; cur = parent[cur] }
+            chain.reverse()
+
+            val actual = ctx.initialPositions()
+            val parentPos = IntArray(n)
+            val out = ArrayList<Move>(chain.size)
+            for (node in chain) {
+                read(parent[node], parentPos)
+                val m = move[node]
+                val canonIdx = m ushr 16
+                val edgeOrd = ((m ushr 12) and 0xF) - 1
+                val dr = ((m ushr 6) and 0x3F) - 32
+                val dc = (m and 0x3F) - 32
+                val anchor = parentPos[canonIdx]
+                val group = ctx.groupOf[canonIdx]
+                val phys = (0 until n).first { ctx.groupOf[it] == group && actual[it] == anchor }
+                val id = ctx.blocks[phys].id
+                if (edgeOrd >= 0) {
+                    out += Move(id, 0, 0, Edge.entries[edgeOrd]); actual[phys] = -1
+                } else {
+                    out += Move(id, dr, dc); actual[phys] = anchor + dr * ctx.cols + dc
+                }
+            }
+            return out
+        }
+    }
+
+    /** Integer-priority bucket queue; LIFO inside a bucket (prefers deeper nodes on ties). */
+    private class BucketQueue {
+        private val buckets = ArrayList<IntArrayList>()
+        private var minF = Int.MAX_VALUE
+        private var count = 0
+
+        fun push(f: Int, idx: Int) {
+            while (buckets.size <= f) buckets += IntArrayList()
+            buckets[f].add(idx)
+            if (f < minF) minF = f
+            count++
+        }
+
+        fun pop(): Int {
+            if (count == 0) return -1
+            while (buckets[minF].isEmpty()) minF++
+            count--
+            return buckets[minF].removeLast()
+        }
+    }
+
+    private class IntArrayList {
+        private var a = IntArray(16)
+        private var s = 0
+        fun isEmpty() = s == 0
+        fun add(v: Int) { if (s == a.size) a = a.copyOf(s * 2); a[s++] = v }
+        fun removeLast(): Int = a[--s]
+    }
+}

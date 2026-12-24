@@ -1,0 +1,37 @@
+package com.farmblock.bot
+
+import android.content.Context
+import com.farmblock.bot.vision.GridSpec
+
+/** Persistent user settings (SharedPreferences). */
+class BotSettings(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("bot_settings", Context.MODE_PRIVATE)
+
+    var gridSpec: GridSpec
+        get() = GridSpec.parse(prefs.getString(KEY_GRID, GridSpec.DEFAULT.toString()))
+        set(v) = prefs.edit().putString(KEY_GRID, v.toString()).apply()
+
+    /** Duration of one drag gesture in ms. */
+    var dragDurationMs: Long
+        get() = prefs.getLong(KEY_DRAG, 300L)
+        set(v) = prefs.edit().putLong(KEY_DRAG, v).apply()
+
+    /** Pause between consecutive moves in ms (lets the game animation finish). */
+    var stepDelayMs: Long
+        get() = prefs.getLong(KEY_DELAY, 500L)
+        set(v) = prefs.edit().putLong(KEY_DELAY, v).apply()
+
+    var debugOverlay: Boolean
+        get() = prefs.getBoolean(KEY_DEBUG, true)
+        set(v) = prefs.edit().putBoolean(KEY_DEBUG, v).apply()
+
+    companion object {
+        private const val KEY_GRID = "grid"
+        private const val KEY_DRAG = "drag_ms"
+        private const val KEY_DELAY = "delay_ms"
+        private const val KEY_DEBUG = "debug_overlay"
+
+        /** Options shown in the UI ("cols x rows"). Level 9 of the reference is 7x8. */
+        val GRID_OPTIONS = listOf("6x6", "5x5", "7x7", "8x8", "7x8", "Auto")
+    }
+}

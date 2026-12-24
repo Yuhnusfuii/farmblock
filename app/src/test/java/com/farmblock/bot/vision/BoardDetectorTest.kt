@@ -1,0 +1,90 @@
+package com.farmblock.bot.vision
+
+import com.farmblock.bot.solver.AxisConstraint
+import com.farmblock.bot.solver.BlockColor
+import com.farmblock.bot.solver.Edge
+import com.farmblock.bot.solver.Gate
+import com.farmblock.bot.solver.PuzzleSolver
+import com.farmblock.bot.solver.SampleLevels
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.io.File
+
+/** Runs the real detector on docs/reference_level9.jpg (loaded with ImageIO on the JVM). */
+class BoardDetectorTest {
+
+    private fun loadReference(): PixelImage? {
+        val file = listOf(File("../docs/reference_level9.jpg"), File("docs/reference_level9.jpg")).firstOrNull { it.exists() }
+            ?: return null
+        // javax.imageio is not on the Android compile classpath, but it exists in the JVM running the tests.
+        val img = Class.forName("javax.imageio.ImageIO").getMethod("read", File::class.java).invoke(null, file)
+        val cls = img.javaClass
+        val w = cls.getMethod("getWidth").invoke(img) as Int
+        val h = cls.getMethod("getHeight").invoke(img) as Int
+        val getRgb = cls.getMethod(
+            "getRGB", Int::class.java, Int::class.java, Int::class.java, Int::class.java,
+            IntArray::class.java, Int::class.java, Int::class.java,
+        )
+        val px = getRgb.invoke(img, 0, 0, w, h, null, 0, w) as IntArray
+        return PixelImage(w, h, px)
+    }
+
+    @Test
+    fun hsvClassifierBasics() {
+        assertEquals(BlockColor.RED, ColorClassifier.classify(0xFFC82828.toInt()))
+        assertEquals(BlockColor.BLUE, ColorClassifier.classify(0xFF2541D0.toInt()))
+        assertEquals(BlockColor.PINK, ColorClassifier.classify(0xFFEA58E7.toInt()))
+        assertEquals(BlockColor.DARK_GREEN, ColorClassifier.classify(0xFF1A741C.toInt()))
+        assertEquals(BlockColor.CYAN, ColorClassifier.classify(0xFF19E4B7.toInt()))
+        assertEquals(BlockColor.YELLOW, ColorClassifier.classify(0xFFF1BB1D.toInt()))
+        assertEquals(BlockColor.ORANGE, ColorClassifier.classify(0xFFFF8B2E.toInt()))
+        assertEquals(BlockColor.GRAY_STONE, ColorClassifier.classify(0xFF5E7994.toInt()))
+        assertEquals(BlockColor.EMPTY_BROWN, ColorClassifier.classify(0xFF7E5134.toInt()))
+        assertTrue(ColorClassifier.isGrass(0xFF657335.toInt()))
+    }
+
+    @Test
+    fun detectsLevel9FromReferenceScreenshot() {
+        val img = loadReference()
+        assumeTrue("reference screenshot not found", img != null)
+        val detector = BoardDetector()
+
+        val auto = detector.detect(img!!, GridSpec.AUTO)
+        assertNotNull(auto)
+        println("outer=${auto!!.boardRect} grid=${auto.gridRect} cell=${auto.cellWidth}x${auto.cellHeight} conf=${auto.confidence}")
+        println(auto.boardState.toAscii())
+        auto.boardState.gates.forEach { println("  $it") }
+        auto.warnings.forEach { println("  warn: $it") }
+        assertEquals("auto rows", 8, auto.boardState.rows)
+        assertEquals("auto cols", 7, auto.boardState.cols)
+
+        val expected = SampleLevels.level9()
+        val got = auto.boardState
+        // same set of (color, cells, constraint, fixed) blocks
+        fun sig(b: com.farmblock.bot.solver.Block) = listOf(b.color, b.cells.toSet(), b.constraint, b.isFixed)
+        assertEquals(expected.blocks.map(::sig).toSet(), got.blocks.map(::sig).toSet())
+        assertEquals(expected.gates.toSet(), got.gates.toSet())
+        assertTrue(got.blocks.filter { it.cells.size == 3 && it.color == BlockColor.ORANGE }.all { it.constraint == AxisConstraint.HORIZONTAL })
+        assertTrue(auto.confidence > 0.5f)
+
+        // fixed 7x8 spec gives the same result
+        val fixed = detector.detect(img, GridSpec(rows = 8, cols = 7))!!
+        assertEquals(got.blocks.map(::sig).toSet(), fixed.boardState.blocks.map(::sig).toSet())
+
+        // end-to-end: detected board is solvable
+        val res = PuzzleSolver().solve(got)
+        assertTrue(res.message, res.solved)
+        println("Detected board solved in ${res.moves.size} moves")
+    }
+
+    @Test
+    fun gateParsingOfGridSpec() {
+        assertEquals(GridSpec(6, 6), GridSpec.parse("6x6"))
+        assertEquals(GridSpec(rows = 8, cols = 7), GridSpec.parse("7x8"))
+        assertTrue(GridSpec.parse("Auto").isAuto)
+        assertEquals(Gate(Edge.TOP, 2, 3, BlockColor.RED).covers(4), true)
+    }
+}
