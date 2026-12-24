@@ -11,8 +11,8 @@ android {
         applicationId = "com.farmblock.bot"
         minSdk = 30
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 3
+        versionName = "1.0.2"
     }
 
     buildTypes {
@@ -27,6 +27,7 @@ android {
     }
     buildFeatures {
         viewBinding = false
+        buildConfig = true
     }
     testOptions {
         unitTests.isReturnDefaultValues = true
@@ -47,4 +48,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     testImplementation("junit:junit:4.13.2")
+    // Real org.json for JVM unit tests (android.jar only ships stubs that return defaults).
+    testImplementation("org.json:json:20240303")
 }

@@ -1,0 +1,90 @@
+# CLAUDE.md — AI handoff for `farmblock`
+
+Read this before changing anything. It applies to every AI agent (Claude Code, Gemini, Codex, …).
+Android app `com.farmblock.bot`: captures the Farm Block puzzle screen, detects the board (HSV vision),
+solves it (A*), and plays the moves with Accessibility drag gestures from a floating overlay panel.
+User-facing strings are bilingual **Vietnamese / English** — keep both.
+
+## Build & test
+
+```bash
+export JAVA_HOME="C:\Program Files\Android\openjdk\jdk-21.0.8"   # JDK 17+
+export ANDROID_HOME="C:\Users\huyng\AppData\Local\Android\Sdk"     # needs platform android-36
+./gradlew clean test assembleDebug
+# -> app/build/outputs/apk/debug/app-debug.apk
+```
+
+- `local.properties` (`sdk.dir=...`) is machine-local and not committed.
+- minSdk 30 (accessibility `takeScreenshot`), target/compileSdk 36, Kotlin, JVM 17.
+- Unit tests are plain JVM (`app/src/test`) with `unitTests.isReturnDefaultValues = true`, so Android
+  framework calls return 0/null there. Keep solver/vision/update logic pure Kotlin so it stays testable.
+  `org.json` is a real `testImplementation` dependency because android.jar only ships stubs.
+- `BoardDetectorTest` reads `docs/reference_level9.jpg`; don't move/rename it.
+- Always run the full command above and confirm all tests pass before claiming a change is done.
+
+## Architecture map (`app/src/main/java/com/farmblock/bot/`)
+
+| Path | Role |
+|---|---|
+| `solver/` | `Models.kt` (`BoardState`, `Block`, `Gate`, `Move`, `sameLayoutAs`), `PuzzleSolver` (A* + exit-first pruning, weighted-A* fallback), `SampleLevels.level9()` |
+| `vision/` | `BoardDetector` (screenshot → `DetectedBoard`), `ColorClassifier`, `DebugRenderer`, `PixelImage` |
+| `service/BotAccessibilityService` | `takeScreenshot` + `drag()` via `dispatchGesture` |
+| `service/BotEngine` | closed-loop pipeline: capture → detect → solve → drag → verify |
+| `service/OverlayService` | foreground service: floating control panel + full-screen debug overlay |
+| `update/AppUpdater` | GitHub Releases check, SemVer compare, APK download, install via FileProvider |
+| `MainActivity` | permissions, settings, screenshot test, sample level, version + update UI |
+| `BotSettings` | SharedPreferences (grid spec, drag duration, step delay, debug overlay) |
+
+## Critical "Do Not Break" invariants
+
+These each fixed a real bug. Do not "simplify" them away.
+
+1. **`BotAccessibilityService.drag()` uses ONE continuous `StrokeDescription` in ONE `dispatchGesture()` call.**
+   Never split it into a hold stroke + `continueStroke()` or several gestures. Why: the game handles
+   pointer-down → move → up as one drag. With split/continued strokes it lost the drag, so blocks did
+   not move or snapped back.
+
+2. **`OverlayService` window opacity stays `<= 0.8f` for any window that touches pass through, and touch
+   is disabled during drags.** Why: on Android 12+ the system blocks touches (including injected gestures)
+   that pass through another app's window whose window `alpha` is above
+   `InputManager.MAXIMUM_OBSCURING_OPACITY_FOR_TOUCH` (0.8). So the full-screen debug layer keeps
+   `LayoutParams.alpha = MAX_PASS_THROUGH_ALPHA (0.8f)` + `FLAG_NOT_TOUCHABLE`. `beforeGesture()` hides the
+   debug view and makes the panel `FLAG_NOT_TOUCHABLE` at alpha 0.8. `afterGesture()` restores them.
+   `beforeCapture()` sets view alpha to 0 so the overlay doesn't appear in screenshots. (View alpha is a
+   separate thing from window `LayoutParams.alpha`; the 0.8 limit applies to the window alpha.)
+
+3. **`BotEngine` stays closed-loop.** After every drag: capture → detect → compare with `sameLayoutAs`
+   against the expected state (matched) and the previous state (unchanged → retry with a longer drag),
+   and re-solve from what is actually on screen if it's something else. Never play a precomputed move list
+   blind. Why: animations, missed drags and detection noise made open-loop playback get out of sync and
+   drag the wrong blocks.
+
+4. **Level 9 (`docs/reference_level9.jpg`) is 7 cols × 8 rows (`7x8`), not 6×6.** Grid specs are
+   `cols x rows`. Tests and `SampleLevels.level9()` depend on this.
+
+5. **Auto-update = GitHub Releases of `Yuhnusfuii/farmblock`.**
+   - Checks `https://api.github.com/repos/Yuhnusfuii/farmblock/releases/latest`. It installs the first
+     `.apk` asset if `tag_name` is newer than `BuildConfig.VERSION_NAME` (`AppUpdater.isNewerVersion`).
+   - Tags MUST be SemVer `vX.Y.Z` and match `versionName`. **Bump both `versionCode` and `versionName`**
+     in `app/build.gradle.kts` for every release, or Android will refuse the downgrade/same-code install.
+   - Needs `INTERNET` + `REQUEST_INSTALL_PACKAGES` and the `FileProvider`
+     (`${applicationId}.fileprovider`, `res/xml/file_paths.xml` → `cache-path updates/`). APK is saved to
+     `cacheDir/updates/farmblock-update.apk`. If you change that path, change `file_paths.xml` too.
+   - If "Install unknown apps" isn't allowed, `installApk` opens `ACTION_MANAGE_UNKNOWN_APP_SOURCES`.
+     `MainActivity.onResume` finishes the install via `pendingInstall`.
+   - **In-place upgrades require the same signing key.** No release `signingConfig` exists yet, so debug
+     builds are signed with the debug keystore of the machine that built them. APKs from different machines
+     can't upgrade each other. Keep one keystore for all published releases, and never commit it or its
+     passwords.
+
+## Release checklist
+
+1. Bump `versionCode` (+1) and `versionName` (`X.Y.Z`) in `app/build.gradle.kts`.
+2. `./gradlew clean test assembleDebug` (or a signed `assembleRelease` with the consistent keystore).
+3. Create GitHub release tag `vX.Y.Z` and attach the APK (`*.apk`) as an asset. Its body = release notes shown in-app.
+
+## Conventions
+
+- Bilingual strings (`"Tiếng Việt / English"`) in `res/values/strings.xml`.
+- Blocking I/O only on `Dispatchers.IO`/`Default`. UI work in `lifecycleScope` on Main.
+- Commit style: Conventional Commits (`feat:`, `fix:`, …).

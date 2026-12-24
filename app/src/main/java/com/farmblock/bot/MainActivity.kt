@@ -15,6 +15,7 @@ import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.net.toUri
@@ -27,16 +28,23 @@ import com.farmblock.bot.service.OverlayService
 import com.farmblock.bot.solver.BoardState
 import com.farmblock.bot.solver.PuzzleSolver
 import com.farmblock.bot.solver.SampleLevels
+import com.farmblock.bot.update.AppUpdater
+import com.farmblock.bot.update.ReleaseInfo
 import com.farmblock.bot.vision.BoardDetector
 import com.farmblock.bot.vision.DebugRenderer
+import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.progressindicator.LinearProgressIndicator
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.slider.Slider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
@@ -46,6 +54,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var resultText: TextView
     private lateinit var previewImage: ImageView
     private lateinit var progress: LinearProgressIndicator
+    private lateinit var updateStatus: TextView
+    private lateinit var checkUpdateButton: MaterialButton
+
+    private var updateCheckJob: Job? = null
+    private var downloadJob: Job? = null
+    /** APK downloaded while "Install unknown apps" was not yet allowed; installed on return in [onResume]. */
+    private var pendingInstall: File? = null
 
     private val pickImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) analyzeScreenshot(uri)
@@ -83,6 +98,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.stopButton).setOnClickListener { OverlayService.stop(this) }
 
         setupSettings()
+        setupUpdates(autoCheck = savedInstanceState == null)
 
         if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
@@ -90,6 +106,12 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshPermissionStatus()
+        pendingInstall?.let { apk ->
+            if (AppUpdater.canInstall(this) && apk.exists()) {
+                pendingInstall = null
+                AppUpdater.installApk(this, apk)
+            }
+        }
     }
 
     // ------------------------------------------------------------------ permissions
@@ -230,6 +252,113 @@ class MainActivity : AppCompatActivity() {
     private fun showPreview(bmp: Bitmap) {
         previewImage.setImageBitmap(bmp)
         previewImage.visibility = View.VISIBLE
+    }
+
+    // ------------------------------------------------------------------ auto-update (GitHub Releases)
+
+    private fun setupUpdates(autoCheck: Boolean) {
+        val version = BuildConfig.VERSION_NAME
+        findViewById<MaterialToolbar>(R.id.toolbar).subtitle = "v$version"
+        findViewById<TextView>(R.id.versionText).text = getString(R.string.current_version, version)
+        updateStatus = findViewById(R.id.updateStatus)
+        checkUpdateButton = findViewById(R.id.checkUpdateButton)
+        checkUpdateButton.setOnClickListener { checkForUpdates(userInitiated = true) }
+        // Silent background check once per launch (not on rotation); never blocks the UI.
+        if (autoCheck) checkForUpdates(userInitiated = false)
+    }
+
+    private fun checkForUpdates(userInitiated: Boolean) {
+        if (updateCheckJob?.isActive == true) return
+        if (userInitiated) {
+            checkUpdateButton.isEnabled = false
+            setUpdateStatus(getString(R.string.checking_update))
+        }
+        updateCheckJob = lifecycleScope.launch {
+            val release = withContext(Dispatchers.IO) { runCatching { AppUpdater.checkLatest() }.getOrNull() }
+            checkUpdateButton.isEnabled = true
+            val current = BuildConfig.VERSION_NAME
+            when {
+                release != null && AppUpdater.isNewerVersion(release.tagName, current) -> {
+                    setUpdateStatus(getString(R.string.update_available, release.tagName))
+                    showUpdateDialog(release)
+                }
+                !userInitiated -> Unit // stay quiet on the automatic launch check
+                release == null -> setUpdateStatus(getString(R.string.update_check_failed))
+                else -> setUpdateStatus(getString(R.string.up_to_date, current))
+            }
+        }
+    }
+
+    private fun setUpdateStatus(text: String) {
+        updateStatus.text = text
+        updateStatus.visibility = View.VISIBLE
+    }
+
+    private fun showUpdateDialog(release: ReleaseInfo) {
+        if (isFinishing || isDestroyed) return
+        val notes = buildString {
+            if (release.name != release.tagName) appendLine(release.name).appendLine()
+            append(release.body.ifBlank { getString(R.string.update_no_notes) })
+        }
+        val builder = MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.update_dialog_title, release.tagName))
+            .setMessage(notes)
+            .setNegativeButton(R.string.later, null)
+        val apkUrl = release.apkUrl
+        if (apkUrl != null) {
+            builder.setPositiveButton(R.string.download_install) { _, _ -> downloadAndInstall(apkUrl) }
+        } else {
+            builder.setPositiveButton(R.string.open_release_page) { _, _ ->
+                startActivity(Intent(Intent.ACTION_VIEW, release.htmlUrl.toUri()))
+            }
+        }
+        builder.show()
+    }
+
+    private fun downloadAndInstall(url: String) {
+        if (downloadJob?.isActive == true) return
+        val bar = LinearProgressIndicator(this).apply { isIndeterminate = true; max = 100 }
+        val label = TextView(this).apply { text = getString(R.string.downloading, 0) }
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val content = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, 0)
+            addView(label)
+            addView(bar)
+        }
+        var dialog: AlertDialog? = null
+        val job = lifecycleScope.launch {
+            val dest = AppUpdater.updateFile(this@MainActivity)
+            val ok = withContext(Dispatchers.IO) {
+                val io = coroutineContext
+                AppUpdater.downloadApk(url, dest) { pct ->
+                    io.ensureActive() // aborts the download when the user cancels
+                    lifecycleScope.launch {
+                        if (bar.isIndeterminate) bar.isIndeterminate = false
+                        bar.setProgressCompat(pct, true)
+                        label.text = getString(R.string.downloading, pct)
+                    }
+                }
+            }
+            dialog?.dismiss()
+            if (!ok) {
+                setUpdateStatus(getString(R.string.download_failed))
+                toast(getString(R.string.download_failed))
+                return@launch
+            }
+            if (!AppUpdater.installApk(this@MainActivity, dest)) {
+                pendingInstall = dest // finish in onResume once the permission is granted
+                toast(getString(R.string.allow_unknown_apps))
+            }
+        }
+        downloadJob = job
+        dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.download_install)
+            .setView(content)
+            .setCancelable(false)
+            .setNegativeButton(R.string.cancel) { _, _ -> job.cancel() }
+            .show()
+        if (job.isCompleted) dialog.dismiss()
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()

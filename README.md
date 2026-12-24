@@ -33,6 +33,18 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 Or copy `app-debug.apk` to the phone and open it (allow “Install unknown apps”).
 Requires **Android 11 (API 30)** or newer (needed for accessibility screenshots).
 
+### Auto-update / Tự động cập nhật
+
+The app checks [GitHub Releases](https://github.com/Yuhnusfuii/farmblock/releases) once at launch (in the
+background) and from **Check for updates / Kiểm tra cập nhật** in the *Updates* card. If a newer `vX.Y.Z`
+tag exists, it shows the release notes and **Download & Install / Tải & Cài đặt**, which downloads the
+attached APK with progress and opens the system installer. The first time, Android asks you to allow
+*Install unknown apps* for Farm Block Bot. Updating in place only works if the new APK is signed with the
+same key as the installed one.
+
+To publish: bump `versionCode`/`versionName` in `app/build.gradle.kts`, build, then create a release tagged
+`vX.Y.Z` with the `.apk` attached.
+
 ## 3. Grant permissions / Cấp quyền
 
 Open **Farm Block Bot**:
@@ -72,6 +84,7 @@ The status line shows what the bot is doing (capturing, detecting, solving, move
 |---|---|
 | `solver/` | `BlockColor`, `AxisConstraint`, `Edge`, `Cell`, `Block`, `Gate`, `BoardState`, `Move`; `PuzzleSolver` (A* with exit-first pruning, canonical hashing of identical blocks, byte-packed state store, weighted-A* fallback); `SampleLevels.level9()` |
 | `vision/` | `BoardDetector` (board box from non-grass rows/cols, frame ≈0.39 cell, auto grid via edge alignment, HSV cell voting, connected components + seam split, white `<->` arrow detection, gate strip sampling), `ColorClassifier`, `DetectedBoard`, `DebugRenderer` |
+| `update/` | `AppUpdater` (GitHub Releases check, SemVer compare, APK download, FileProvider install) |
 | `service/` | `BotAccessibilityService` (`takeScreenshot`, single-stroke `dispatchGesture` drag), `BotEngine` (pipeline), `OverlayService` (floating panel + debug overlay, foreground service) |
 
 Rules implemented: a block slides any number of free cells (only horizontally for `<->` blocks); stones
