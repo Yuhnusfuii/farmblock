@@ -171,4 +171,71 @@ class PuzzleSolverTest {
         // <-> blocks only move horizontally
         assertTrue(res.moves.filter { it.blockId == 12 || it.blockId == 14 }.all { it.dr == 0 })
     }
+
+    // ------------------------------------------------------------------ sameLayoutAs
+
+    private val gates = listOf(Gate(Edge.RIGHT, 0, 2, RED))
+
+    private fun layoutA() = BoardState(
+        4, 4,
+        listOf(
+            Block(1, RED, rect(0, 0, 1, 2)),
+            Block(2, BLUE, listOf(Cell(2, 2)), AxisConstraint.HORIZONTAL),
+            Block(3, GRAY_STONE, listOf(Cell(3, 3)), isFixed = true),
+        ),
+        gates,
+    )
+
+    @Test
+    fun sameLayoutIgnoresBlockIdsOrderAndCellOrder() {
+        val renumbered = BoardState(
+            4, 4,
+            listOf(
+                Block(7, GRAY_STONE, listOf(Cell(3, 3)), isFixed = true),
+                Block(5, RED, rect(0, 0, 1, 2).reversed()),
+                Block(9, BLUE, listOf(Cell(2, 2)), AxisConstraint.HORIZONTAL),
+            ),
+            emptyList(),
+        )
+        assertTrue(layoutA().sameLayoutAs(renumbered))
+        assertTrue(renumbered.sameLayoutAs(layoutA()))
+        assertTrue(layoutA().sameLayoutAs(layoutA()))
+    }
+
+    @Test
+    fun sameLayoutDetectsMovedRemovedOrChangedBlocks() {
+        val a = layoutA()
+        assertFalse("moved", a.sameLayoutAs(a.apply(Move(2, 0, -1))))
+        assertFalse("exited", a.sameLayoutAs(a.apply(Move(1, 0, 0, Edge.RIGHT))))
+        assertFalse("color", a.sameLayoutAs(a.copy(blocks = a.blocks.map { if (it.id == 1) it.copy(color = YELLOW) else it })))
+        assertFalse("constraint", a.sameLayoutAs(a.copy(blocks = a.blocks.map { if (it.id == 2) it.copy(constraint = AxisConstraint.FREE) else it })))
+        assertFalse("fixed", a.sameLayoutAs(a.copy(blocks = a.blocks.map { if (it.id == 3) it.copy(isFixed = false) else it })))
+        assertFalse("size", a.sameLayoutAs(a.copy(rows = 5)))
+    }
+
+    @Test
+    fun sameLayoutMatchesExpectedStateAfterDetectorRenumbering() {
+        // Simulates the bot's verification: plan a move, then compare with a re-detected board.
+        val before = layoutA()
+        val expected = before.apply(Move(2, 0, -2))
+        val redetected = BoardState(
+            4, 4,
+            listOf(
+                Block(1, BLUE, listOf(Cell(2, 0)), AxisConstraint.HORIZONTAL),
+                Block(2, RED, rect(0, 0, 1, 2)),
+                Block(3, GRAY_STONE, listOf(Cell(3, 3)), isFixed = true),
+            ),
+            gates,
+        )
+        assertTrue(redetected.sameLayoutAs(expected))
+        assertFalse(redetected.sameLayoutAs(before))
+    }
+
+    @Test
+    fun sameLayoutCountsDuplicateIdenticalBlocks() {
+        val one = BoardState(3, 3, listOf(Block(1, RED, listOf(Cell(0, 0)))), emptyList())
+        val two = BoardState(3, 3, listOf(Block(1, RED, listOf(Cell(0, 0))), Block(2, RED, listOf(Cell(0, 0)))), emptyList())
+        assertFalse(one.sameLayoutAs(two))
+        assertTrue(two.sameLayoutAs(two.copy(blocks = two.blocks.reversed())))
+    }
 }

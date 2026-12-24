@@ -194,6 +194,9 @@ class OverlayService : Service(), BotEngine.Ui {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            // Android 12+ blocks touches that pass through another app's non-touchable window whose
+            // opacity exceeds 0.8 ("untrusted touch"), so keep this full-screen layer at or below it.
+            alpha = MAX_PASS_THROUGH_ALPHA
         }
         v.visibility = if (settings.debugOverlay) View.VISIBLE else View.GONE
         wm.addView(v, params)
@@ -251,6 +254,31 @@ class OverlayService : Service(), BotEngine.Ui {
         panel?.alpha = 1f
     }
 
+    /**
+     * While a drag is injected: remove the full-screen debug layer from the input path entirely and
+     * make the control panel non-touchable (and translucent enough not to count as an obscuring
+     * window), so neither can swallow or block the gesture that the game should receive.
+     */
+    override suspend fun beforeGesture() = withContext(Dispatchers.Main) {
+        debugView?.visibility = View.GONE
+        setPanelTouchable(false)
+        delay(GESTURE_WINDOW_SETTLE_MS) // let WindowManager apply the new input regions
+    }
+
+    override suspend fun afterGesture() = withContext(Dispatchers.Main) {
+        setPanelTouchable(true)
+        debugView?.visibility = if (settings.debugOverlay) View.VISIBLE else View.GONE
+    }
+
+    private fun setPanelTouchable(touchable: Boolean) {
+        val v = panel ?: return
+        val p = panelParams ?: return
+        p.flags = if (touchable) p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        else p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        p.alpha = if (touchable) 1f else MAX_PASS_THROUGH_ALPHA
+        runCatching { wm.updateViewLayout(v, p) }
+    }
+
     /** Full-screen transparent view drawing the detection result in absolute screen coordinates. */
     private class DebugView(context: Context) : View(context) {
         private var detected: DetectedBoard? = null
@@ -272,6 +300,8 @@ class OverlayService : Service(), BotEngine.Ui {
     companion object {
         private const val CHANNEL = "bot_overlay"
         private const val NOTIF_ID = 42
+        private const val MAX_PASS_THROUGH_ALPHA = 0.8f
+        private const val GESTURE_WINDOW_SETTLE_MS = 50L
         const val ACTION_STOP = "com.farmblock.bot.STOP"
 
         @Volatile

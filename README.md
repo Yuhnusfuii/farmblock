@@ -72,7 +72,7 @@ The status line shows what the bot is doing (capturing, detecting, solving, move
 |---|---|
 | `solver/` | `BlockColor`, `AxisConstraint`, `Edge`, `Cell`, `Block`, `Gate`, `BoardState`, `Move`; `PuzzleSolver` (A* with exit-first pruning, canonical hashing of identical blocks, byte-packed state store, weighted-A* fallback); `SampleLevels.level9()` |
 | `vision/` | `BoardDetector` (board box from non-grass rows/cols, frame ≈0.39 cell, auto grid via edge alignment, HSV cell voting, connected components + seam split, white `<->` arrow detection, gate strip sampling), `ColorClassifier`, `DetectedBoard`, `DebugRenderer` |
-| `service/` | `BotAccessibilityService` (`takeScreenshot`, `dispatchGesture` drag with hold + continued stroke), `BotEngine` (pipeline), `OverlayService` (floating panel + debug overlay, foreground service) |
+| `service/` | `BotAccessibilityService` (`takeScreenshot`, single-stroke `dispatchGesture` drag), `BotEngine` (pipeline), `OverlayService` (floating panel + debug overlay, foreground service) |
 
 Rules implemented: a block slides any number of free cells (only horizontally for `<->` blocks); stones
 never move; a block exits through a gate of the same color when every cell lies within the gate span and

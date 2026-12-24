@@ -50,7 +50,7 @@ data class DetectedBoard(
     }
 
     /** Screen point just beyond the given edge, aligned with the block's grab point, for exit drags. */
-    fun exitPoint(block: Block, edge: Edge, overshootCells: Float = 1.2f): Pair<Float, Float> {
+    fun exitPoint(block: Block, edge: Edge, overshootCells: Float = 1.5f): Pair<Float, Float> {
         val (x, y) = grabPoint(block)
         return when (edge) {
             Edge.TOP -> x to gridRect.top - overshootCells * cellHeight

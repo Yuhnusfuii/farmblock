@@ -12,11 +12,13 @@ import android.view.accessibility.AccessibilityEvent
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
+import kotlin.math.hypot
+import kotlin.math.max
 
 /**
  * Accessibility service that gives the bot "eyes and hands":
  *  - [capture]: screenshot via [AccessibilityService.takeScreenshot] (API 30+)
- *  - [drag]: smooth drag gesture via [dispatchGesture]
+ *  - [drag]: single continuous drag stroke via [dispatchGesture]
  */
 class BotAccessibilityService : AccessibilityService() {
 
@@ -71,33 +73,32 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Drags from (startX, startY) to (endX, endY) in [durationMs]. A short press-and-hold at the
-     * start makes the game register the touch before the block starts moving.
+     * Drags from (startX, startY) to (endX, endY) as ONE continuous stroke in ONE [dispatchGesture]
+     * call, so the game sees a single uninterrupted DOWN → MOVE… → UP sequence. (Splitting the
+     * gesture into a held stroke + continued stroke leaves an IPC gap between the two dispatches,
+     * which real games treat as a tap and release/cancel the drag.)
+     *
+     * The duration is stretched for long drags (exits) so the finger never outruns the game's touch
+     * tracking: at least ~1.5 px/ms, clamped to [MIN_DRAG_MS]..[MAX_DRAG_MS].
      */
     suspend fun drag(startX: Float, startY: Float, endX: Float, endY: Float, durationMs: Long): Boolean {
         val w = resources.displayMetrics.widthPixels.toFloat()
         val h = resources.displayMetrics.heightPixels.toFloat()
         val ex = endX.coerceIn(1f, w - 1f)
         val ey = endY.coerceIn(1f, h - 1f)
+        val distancePx = hypot(ex - startX, ey - startY)
+        val actualDurationMs = max(durationMs, (distancePx / 1.5f).toLong()).coerceIn(MIN_DRAG_MS, MAX_DRAG_MS)
         val path = Path().apply {
             moveTo(startX, startY)
-            // a few intermediate points → smooth, constant-speed motion
-            val steps = 8
+            // intermediate points → smooth, constant-speed motion with plenty of MOVE events
+            val steps = 12
             for (i in 1..steps) {
                 val t = i / steps.toFloat()
                 lineTo(startX + (ex - startX) * t, startY + (ey - startY) * t)
             }
         }
-        val hold = Path().apply { moveTo(startX, startY); lineTo(startX + 0.5f, startY + 0.5f) }
-        val holdStroke = GestureDescription.StrokeDescription(hold, 0, HOLD_MS, true)
-        val moveStroke = holdStroke.continueStroke(path, 0, durationMs.coerceAtLeast(50), false)
-
-        if (!dispatch(GestureDescription.Builder().addStroke(holdStroke).build())) {
-            // fall back to a single stroke
-            val single = GestureDescription.StrokeDescription(path, 0, durationMs.coerceAtLeast(50))
-            return dispatch(GestureDescription.Builder().addStroke(single).build())
-        }
-        return dispatch(GestureDescription.Builder().addStroke(moveStroke).build())
+        val stroke = GestureDescription.StrokeDescription(path, 0, actualDurationMs)
+        return dispatch(GestureDescription.Builder().addStroke(stroke).build())
     }
 
     private suspend fun dispatch(gesture: GestureDescription): Boolean = suspendCancellableCoroutine { cont ->
@@ -115,7 +116,8 @@ class BotAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "FarmBlockBot"
-        private const val HOLD_MS = 60L
+        private const val MIN_DRAG_MS = 250L
+        private const val MAX_DRAG_MS = 1100L
 
         @Volatile
         var instance: BotAccessibilityService? = null

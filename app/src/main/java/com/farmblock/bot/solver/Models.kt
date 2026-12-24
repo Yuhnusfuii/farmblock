@@ -115,6 +115,27 @@ data class BoardState(
         else copy(blocks = blocks.map { if (it.id == b.id) it.translated(move.dr, move.dc) else it })
     }
 
+    /**
+     * True when both boards have the same dimensions and the same multiset of blocks, compared by
+     * (color, constraint, isFixed, cells) and ignoring [Block.id] — the detector renumbers blocks on
+     * every capture, so ids are not comparable across screenshots. Gates are ignored (they never move).
+     */
+    fun sameLayoutAs(other: BoardState): Boolean {
+        if (rows != other.rows || cols != other.cols || blocks.size != other.blocks.size) return false
+        return layoutKeys() == other.layoutKeys()
+    }
+
+    private data class LayoutKey(
+        val color: BlockColor,
+        val constraint: AxisConstraint,
+        val isFixed: Boolean,
+        val cells: Set<Cell>,
+    )
+
+    /** Multiset of id-free block descriptors (as counts, so duplicate identical blocks are handled). */
+    private fun layoutKeys(): Map<LayoutKey, Int> =
+        blocks.groupingBy { LayoutKey(it.color, it.constraint, it.isFixed, it.cells.toSet()) }.eachCount()
+
     /** Structural validation: bounds, overlaps, gate ranges. Returns a list of problems (empty if OK). */
     fun validate(): List<String> {
         val problems = mutableListOf<String>()

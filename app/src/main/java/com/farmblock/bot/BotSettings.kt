@@ -13,7 +13,7 @@ class BotSettings(context: Context) {
 
     /** Duration of one drag gesture in ms. */
     var dragDurationMs: Long
-        get() = prefs.getLong(KEY_DRAG, 300L)
+        get() = prefs.getLong(KEY_DRAG, DEFAULT_DRAG_MS)
         set(v) = prefs.edit().putLong(KEY_DRAG, v).apply()
 
     /** Pause between consecutive moves in ms (lets the game animation finish). */
@@ -26,6 +26,7 @@ class BotSettings(context: Context) {
         set(v) = prefs.edit().putBoolean(KEY_DEBUG, v).apply()
 
     companion object {
+        const val DEFAULT_DRAG_MS = 400L
         private const val KEY_GRID = "grid"
         private const val KEY_DRAG = "drag_ms"
         private const val KEY_DELAY = "delay_ms"

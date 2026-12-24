@@ -15,7 +15,12 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
 /**
- * capture → detect → solve → execute pipeline shared by the floating controls.
+ * capture → detect → solve → execute → verify pipeline shared by the floating controls.
+ *
+ * Execution is closed-loop: after every drag the screen is re-captured and compared with the
+ * expected board. A move only counts once the board is seen to have changed accordingly; a drag
+ * that didn't register is retried with a slower gesture, and any unexpected board triggers a re-plan.
+ *
  * All methods are suspend functions; cancel the calling coroutine to stop the bot.
  */
 class BotEngine(
@@ -29,9 +34,35 @@ class BotEngine(
         /** Hide overlays so they don't appear in the screenshot. */
         suspend fun beforeCapture()
         suspend fun afterCapture()
+
+        /** Make overlays non-touchable / hidden so they can't intercept or block the injected drag. */
+        suspend fun beforeGesture() = Unit
+        suspend fun afterGesture() = Unit
     }
 
     class Plan(val detected: DetectedBoard, val result: PuzzleSolver.Result)
+
+    /** Result of a screen scan. */
+    private sealed interface Scan {
+        data object NoScreenshot : Scan
+        data object NoBoard : Scan
+        class Found(val detected: DetectedBoard) : Scan
+    }
+
+    /** Outcome of executing one move and checking the screen afterwards. */
+    private sealed interface MoveResult {
+        /** The board now matches `state.apply(move)`. */
+        data object Matched : MoveResult
+
+        /** The board did not change at all – the drag didn't register (even after retries). */
+        data object Unchanged : MoveResult
+
+        /** The board could not be detected any more (level-complete screen, popup, …). */
+        data object Lost : MoveResult
+
+        /** The board changed, but not as planned (partial slide, misdetection, …). */
+        class Changed(val detected: DetectedBoard) : MoveResult
+    }
 
     private val detector = BoardDetector()
     private val solver = PuzzleSolver()
@@ -39,23 +70,38 @@ class BotEngine(
     private fun service(): BotAccessibilityService =
         BotAccessibilityService.instance ?: throw IllegalStateException("Accessibility service is not enabled")
 
+    /** Captures the screen (with overlays hidden) and runs the detector. */
+    private suspend fun scan(): Scan {
+        val svc = service()
+        ui.beforeCapture()
+        val captured: Bitmap? = try { svc.capture() } finally { ui.afterCapture() }
+        val bmp = captured ?: return Scan.NoScreenshot
+        val detected = try {
+            withContext(Dispatchers.Default) { detector.detect(bmp, settings.gridSpec) }
+        } finally {
+            bmp.recycle()
+        }
+        return if (detected == null) Scan.NoBoard else Scan.Found(detected)
+    }
+
     /** Captures the screen, detects the board and solves it. */
     suspend fun analyze(): Plan? {
-        val svc = service()
         ui.status("📸 Capturing…")
-        ui.beforeCapture()
-        val bmp: Bitmap? = try { svc.capture() } finally { ui.afterCapture() }
-        if (bmp == null) { ui.status("❌ Screenshot failed"); return null }
-
-        ui.status("🔍 Detecting board…")
-        val detected = withContext(Dispatchers.Default) { detector.detect(bmp, settings.gridSpec) }
-        bmp.recycle()
-        if (detected == null) {
-            ui.status("❌ Board not found"); ui.board(null, null, null); return null
+        return when (val s = scan()) {
+            Scan.NoScreenshot -> { ui.status("❌ Screenshot failed"); null }
+            Scan.NoBoard -> { ui.status("❌ Board not found"); ui.board(null, null, null); null }
+            is Scan.Found -> solve(s.detected)
         }
+    }
+
+    /** Solves the board in [detected], updating the UI. */
+    private suspend fun solve(detected: DetectedBoard): Plan {
         val st = detected.boardState
         ui.board(detected, st, null)
-        if (st.isSolved) { ui.status("✅ Board is empty"); return Plan(detected, PuzzleSolver.Result(true, emptyList(), 0, 0, "Empty")) }
+        if (st.isSolved) {
+            ui.status("✅ Board is empty")
+            return Plan(detected, PuzzleSolver.Result(true, emptyList(), 0, 0, "Empty"))
+        }
 
         ui.status("🧠 Solving ${st.cols}x${st.rows}, ${st.blocks.count { !it.isFixed }} blocks…")
         val res = withContext(Dispatchers.Default) { solver.solve(st) }
@@ -69,58 +115,176 @@ class BotEngine(
         return Plan(detected, res)
     }
 
-    /** Executes a single move on the screen. Returns the board after the move. */
-    suspend fun execute(detected: DetectedBoard, state: BoardState, move: Move): BoardState {
-        val block = state.block(move.blockId) ?: return state
+    /**
+     * Performs the drag for a single move on the screen (no verification).
+     * Returns false if the gesture was rejected or cancelled by the system.
+     */
+    suspend fun execute(
+        detected: DetectedBoard,
+        state: BoardState,
+        move: Move,
+        durationMs: Long = settings.dragDurationMs,
+    ): Boolean {
+        val block = state.block(move.blockId) ?: return false
         val (sx, sy) = detected.grabPoint(block)
         val (ex, ey) = if (move.exitEdge != null) detected.exitPoint(block, move.exitEdge)
         else sx + move.dc * detected.cellWidth to sy + move.dr * detected.cellHeight
-        val ok = service().drag(sx, sy, ex, ey, settings.dragDurationMs)
+        ui.beforeGesture()
+        val ok = try {
+            service().drag(sx, sy, ex, ey, durationMs)
+        } finally {
+            ui.afterGesture()
+        }
         if (!ok) Log.w(TAG, "gesture cancelled for $move")
-        return state.apply(move)
+        return ok
     }
 
-    /** Step: capture → detect → solve → execute only the next move. */
+    /**
+     * Executes [move] and verifies it on screen. If the board didn't change, the move is retried
+     * up to [retries] times with progressively slower drags.
+     */
+    private suspend fun performVerified(
+        detected: DetectedBoard,
+        state: BoardState,
+        move: Move,
+        progress: String,
+        retries: Int,
+    ): MoveResult {
+        val expected = state.apply(move)
+        for (attempt in 0..retries) {
+            coroutineContext.ensureActive()
+            val factor = RETRY_FACTORS[attempt.coerceAtMost(RETRY_FACTORS.lastIndex)]
+            if (attempt == 0) ui.status("▶ $progress: $move")
+            else ui.status("⚠ Retry $attempt/$retries: $move (drag didn't register)…")
+            execute(detected, state, move, (settings.dragDurationMs * factor).toLong())
+            // exits trigger a longer animation in the game
+            delay(settings.stepDelayMs + if (move.isExit) EXIT_EXTRA_DELAY_MS else 0)
+
+            val result = verify(state, expected)
+            if (result != MoveResult.Unchanged) return result
+            Log.w(TAG, "board unchanged after $move (attempt ${attempt + 1})")
+        }
+        return MoveResult.Unchanged
+    }
+
+    /**
+     * Re-captures the screen and classifies it against the board [before] the move and the
+     * [expected] board after it. Ambiguous results (mid-animation frame, transient popup) are
+     * re-checked once after a short settle delay before being reported.
+     */
+    private suspend fun verify(before: BoardState, expected: BoardState): MoveResult {
+        repeat(VERIFY_ATTEMPTS) { attempt ->
+            val now = (scan() as? Scan.Found)?.detected
+            when {
+                now != null && now.boardState.sameLayoutAs(expected) -> return MoveResult.Matched
+                now != null && now.boardState.sameLayoutAs(before) -> return MoveResult.Unchanged
+                attempt < VERIFY_ATTEMPTS - 1 -> delay(SETTLE_DELAY_MS)
+                now == null -> return MoveResult.Lost
+                else -> return MoveResult.Changed(now)
+            }
+        }
+        return MoveResult.Lost // unreachable
+    }
+
+    /** Step: capture → detect → solve → execute and verify only the next move. */
     suspend fun step() {
         val plan = analyze() ?: return
-        val move = plan.result.moves.firstOrNull() ?: return
-        ui.status("▶ $move")
-        val after = execute(plan.detected, plan.detected.boardState, move)
-        ui.board(plan.detected, after, null)
-        ui.status("✔ $move  (${plan.result.moves.size - 1} left)")
+        if (!plan.result.solved) return
+        val moves = plan.result.moves
+        val move = moves.firstOrNull() ?: return
+        val state = plan.detected.boardState
+        val expected = state.apply(move)
+        when (val r = performVerified(plan.detected, state, move, "Step", retries = STEP_RETRIES)) {
+            MoveResult.Matched -> {
+                ui.board(plan.detected, expected, moves.getOrNull(1))
+                ui.status(if (expected.isSolved) "🎉 Done" else "✔ $move  (${moves.size - 1} left)")
+            }
+            MoveResult.Unchanged -> {
+                ui.board(plan.detected, state, move)
+                ui.status("⚠ Block didn't move — try increasing Drag Duration")
+            }
+            MoveResult.Lost ->
+                ui.status(if (expected.isSolved) "🎉 Level complete?" else "⚠ Board not visible after move")
+            is MoveResult.Changed -> {
+                ui.board(r.detected, r.detected.boardState, null)
+                ui.status(
+                    if (r.detected.boardState.isSolved) "🎉 Done"
+                    else "⚠ Board changed unexpectedly — press Step to re-plan"
+                )
+            }
+        }
     }
 
-    /** Auto: runs the whole plan, then re-captures to verify; re-plans up to [maxRounds] times. */
-    suspend fun autoSolve(maxRounds: Int = 3) {
-        repeat(maxRounds) { round ->
-            val plan = analyze()
-            if (plan == null) {
-                // After a full round the board usually disappears behind the "level complete" screen.
-                if (round > 0) ui.status("🎉 Level complete?")
-                return
+    /**
+     * Auto: executes the plan move by move, verifying each one on screen. The move counter only
+     * advances when the board is seen to match the expected result; unexpected boards are re-solved
+     * (up to [maxReplans] times) and drags that never register stop the bot with an explanation.
+     */
+    suspend fun autoSolve(maxReplans: Int = 5) {
+        var plan = analyze() ?: return
+        if (!plan.result.solved) return
+        var detected = plan.detected
+        var state = detected.boardState
+        var moves = plan.result.moves
+        var idx = 0
+        var done = 0
+        var replans = 0
+
+        while (true) {
+            coroutineContext.ensureActive()
+            if (state.isSolved) { ui.board(detected, state, null); ui.status("🎉 Done ($done moves)"); return }
+            if (idx >= moves.size) {
+                // Plan exhausted but the board isn't empty – shouldn't happen; re-plan from the screen.
+                if (++replans > maxReplans) { ui.status("⚠ Stopped after $maxReplans re-plans"); return }
+                plan = analyze() ?: return
+                if (!plan.result.solved) return
+                detected = plan.detected; state = detected.boardState; moves = plan.result.moves; idx = 0
+                continue
             }
-            if (!plan.result.solved) return
-            val moves = plan.result.moves
-            if (moves.isEmpty()) { ui.status("🎉 Done"); return }
-            var state = plan.detected.boardState
-            for ((i, move) in moves.withIndex()) {
-                coroutineContext.ensureActive()
-                ui.board(plan.detected, state, move)
-                ui.status("▶ ${i + 1}/${moves.size}: $move")
-                state = execute(plan.detected, state, move)
-                // exits trigger a longer animation in the game
-                delay(settings.stepDelayMs + if (move.isExit) EXIT_EXTRA_DELAY_MS else 0)
+
+            val move = moves[idx]
+            ui.board(detected, state, move)
+            val progress = "${done + 1} (${idx + 1}/${moves.size})"
+            when (val r = performVerified(detected, state, move, progress, retries = AUTO_RETRIES)) {
+                MoveResult.Matched -> {
+                    state = state.apply(move)
+                    idx++; done++
+                }
+                MoveResult.Unchanged -> {
+                    ui.board(detected, state, move)
+                    ui.status("❌ $move didn't move after ${AUTO_RETRIES + 1} tries — increase Drag Duration")
+                    return
+                }
+                MoveResult.Lost -> {
+                    val expected = state.apply(move)
+                    ui.board(detected, expected, null)
+                    ui.status(if (expected.isSolved) "🎉 Level complete (${done + 1} moves)" else "⚠ Board not visible — stopped")
+                    return
+                }
+                is MoveResult.Changed -> {
+                    done++ // the board did change, so something was moved
+                    val now = r.detected
+                    if (now.boardState.isSolved) { ui.board(now, now.boardState, null); ui.status("🎉 Done ($done moves)"); return }
+                    if (++replans > maxReplans) { ui.status("⚠ Stopped after $maxReplans re-plans"); return }
+                    Log.i(TAG, "unexpected board after $move, re-planning:\n${now.boardState.toAscii()}")
+                    ui.status("🔁 Board differs from plan — re-solving…")
+                    plan = solve(now)
+                    if (!plan.result.solved) return
+                    detected = now; state = now.boardState; moves = plan.result.moves; idx = 0
+                }
             }
-            ui.board(plan.detected, state, null)
-            ui.status("🔁 Verifying (round ${round + 1})…")
-            delay(VERIFY_DELAY_MS)
         }
-        ui.status("⚠ Stopped after $maxRounds rounds")
     }
 
     companion object {
         private const val TAG = "FarmBlockBot"
         private const val EXIT_EXTRA_DELAY_MS = 250L
-        private const val VERIFY_DELAY_MS = 800L
+        private const val SETTLE_DELAY_MS = 600L
+        private const val VERIFY_ATTEMPTS = 2
+        private const val AUTO_RETRIES = 2
+        private const val STEP_RETRIES = 1
+
+        /** Drag-duration multipliers for the first attempt and each retry. */
+        private val RETRY_FACTORS = floatArrayOf(1.0f, 1.4f, 1.7f)
     }
 }
