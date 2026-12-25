@@ -40,7 +40,7 @@ data class GridSpec(val rows: Int, val cols: Int) {
  *     cell = outerWidth / (cols + 2·FRAME_RATIO). In auto mode cols/rows are chosen by edge alignment.
  *  3. Cells: majority vote of HSV-classified pixels in each cell's central area.
  *  4. Blocks: 4-connected same-color cells (split where a dark seam separates two pieces).
- *     GrayStone → fixed block. White `<->` icons → HORIZONTAL / VERTICAL constraint.
+ *     GrayStone and cells outside a notched board → fixed block. White `<->` icons → HORIZONTAL / VERTICAL constraint.
  *     Smaller shapes of another color drawn inside a block are its inner layer ([Block.inner]).
  *  5. Gates: classify the frame strip next to each border cell; consecutive equal colors form a gate.
  */
@@ -406,9 +406,28 @@ class BoardDetector(
             votes[c.ordinal]++
             total++
         }
-        if (total == 0) return BlockColor.EMPTY_BROWN to 0f
         val bestIdx = votes.indices.maxBy { votes[it] }
-        return BlockColor.entries[bestIdx] to votes[bestIdx].toFloat() / (n * n)
+        val color = if (total == 0) BlockColor.EMPTY_BROWN else BlockColor.entries[bestIdx]
+        if (color == BlockColor.EMPTY_BROWN) {
+            val floor = floorShare(img, x0, y0, w, h)
+            if (floor < WALL_MAX_FLOOR) return BlockColor.WALL to 1f - floor
+        }
+        return color to votes[bestIdx].toFloat() / (n * n)
+    }
+
+    /**
+     * Share of a cell's central area that is the board's floor. Boards can have notches: cells of the
+     * bounding grid that show grass and frame wood instead (level 20). Frame wood is paler than the floor.
+     */
+    private fun floorShare(img: PixelImage, x0: Float, y0: Float, w: Float, h: Float): Float {
+        val n = 11
+        var floor = 0
+        for (i in 0 until n) for (j in 0 until n) {
+            val p = img.get((x0 + w * (0.18f + 0.64f * i / (n - 1))).roundToInt(), (y0 + h * (0.18f + 0.64f * j / (n - 1))).roundToInt())
+            val hsv = Hsv.of(p)
+            if (!ColorClassifier.isGrass(p) && ColorClassifier.classify(hsv) == BlockColor.EMPTY_BROWN && hsv.s >= FLOOR_MIN_S) floor++
+        }
+        return floor.toFloat() / (n * n)
     }
 
     // ------------------------------------------------------------------ 4. blocks
@@ -434,12 +453,12 @@ class BoardDetector(
                     val nc = cur.c + dc
                     if (nr !in 0 until rows || nc !in 0 until cols) continue
                     if (label[nr][nc] >= 0 || colors[nr][nc] != color) continue
-                    if (color != BlockColor.GRAY_STONE && hasSeam(img, layers, grid, cellW, cellH, cur, Cell(nr, nc))) continue
+                    if (color.isBlockColor && hasSeam(img, layers, grid, cellW, cellH, cur, Cell(nr, nc))) continue
                     label[nr][nc] = nextId
                     stack.addLast(Cell(nr, nc))
                 }
             }
-            val fixed = color == BlockColor.GRAY_STONE
+            val fixed = !color.isBlockColor // stone or wall
             val constraint = if (fixed) AxisConstraint.FREE else detectArrow(img, grid, cellW, cellH, cells, color)
             blocks += Block(nextId++, color, cells.sortedWith(compareBy({ it.r }, { it.c })), constraint, fixed)
         }
@@ -723,6 +742,10 @@ class BoardDetector(
 
         /** Correct grids measure ≥ 0.98; level 10 (6x6) read as 7x8 gives 0.87. */
         private const val MIN_SQUARENESS = 0.93f
+
+        // cells outside a notched board
+        private const val FLOOR_MIN_S = 0.54f       // floor S ≈ 0.60, frame wood ≈ 0.47
+        private const val WALL_MAX_FLOOR = 0.5f     // real floor cells ≥ 0.82, notch cells 0.14
 
         // inner layers of two-layer blocks
         private const val LAYER_RES = 24            // samples per cell

@@ -259,11 +259,55 @@ class BoardDetectorTest {
         assertTrue(res.message, res.solved)
     }
 
+    /**
+     * Regression for "Block#12 UP 1 didn't move": the board of level 20 has a notch on the left. Its two
+     * cells (grass and frame) were taken for empty floor, so the bot dragged a block into the frame.
+     */
+    @Test
+    fun notchInTheBoardIsAWall() {
+        val img = loadDoc("bug_level20_notched_board.jpg")
+        assumeTrue("phone screenshot not found", img != null)
+        val got = BoardDetector().detect(img!!, GridSpec.AUTO)!!.boardState
+        assertEquals("YY#GP\nYYYGP\nXYYGP\nX#..#\nb...R\nbbbbR\nbb#RR", got.toAscii())
+        fun cells(vararg rc: Int) = rc.map { Cell(it / 10, it % 10) }.toSet()
+        assertEquals(
+            setOf(
+                cells(0, 10), cells(1), cells(11, 12, 22), cells(21), // yellow
+                cells(3), cells(13, 23), cells(4, 14), cells(24),     // dark green, pink
+                cells(40, 50), cells(51, 52, 53), cells(60), cells(61), // light blue
+                cells(44, 54), cells(63), cells(64),                  // red
+            ),
+            got.blocks.filter { !it.isFixed }.map { it.cells.toSet() }.toSet(),
+        )
+        assertEquals(
+            setOf(
+                Gate(Edge.TOP, 0, 1, BlockColor.DARK_GREEN), Gate(Edge.TOP, 1, 1, BlockColor.RED),
+                Gate(Edge.TOP, 3, 2, BlockColor.YELLOW), Gate(Edge.RIGHT, 4, 2, BlockColor.LIGHT_BLUE),
+                Gate(Edge.BOTTOM, 0, 1, BlockColor.PINK),
+            ),
+            got.gates.toSet(),
+        )
+        val solver = PuzzleSolver()
+        val upper = got.blocks.single { Cell(4, 0) in it.cells }
+        assertTrue(solver.legalMoves(got).none { it.blockId == upper.id && it.dr < 0 })
+        val res = solver.solve(got)
+        println("LEVEL20 ${res.message} ${res.moves.size} moves ${res.timeMs} ms")
+        assertTrue(res.message, res.solved)
+        // no other level has notches
+        for (name in listOf(
+            "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
+            "bug_level13_touching_blocks", "bug_level10_colors", "bug_level9_timeout_after_2_steps", "reference_level9",
+        )) {
+            val other = BoardDetector().detect(loadDoc("$name.jpg") ?: continue, GridSpec.AUTO)!!.boardState
+            assertTrue(name, other.blocks.none { it.color == BlockColor.WALL })
+        }
+    }
+
     /** The fixtures are downscaled; the phone's real captures are larger. The result must not depend on it. */
     @Test
     fun detectionDoesNotDependOnResolution() {
         for (name in listOf(
-            "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
+            "bug_level20_notched_board", "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
             "bug_level13_touching_blocks", "bug_level10_colors", "bug_level9_timeout_after_2_steps",
         )) {
             val img = loadDoc("$name.jpg") ?: continue
@@ -284,7 +328,7 @@ class BoardDetectorTest {
     @Test
     fun gatesSurviveSmallBoardRectErrors() {
         for (name in listOf(
-            "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
+            "bug_level20_notched_board", "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
             "bug_level13_touching_blocks", "bug_level10_colors", "bug_level9_timeout_after_2_steps",
         )) {
             val img = loadDoc("$name.jpg") ?: continue

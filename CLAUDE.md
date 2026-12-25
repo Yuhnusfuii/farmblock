@@ -123,6 +123,10 @@ These each fixed a real bug. Do not "simplify" them away.
     gate, so level 19 lost one row of the purple gate on the phone although the fixture passed. Check
     margins, not just pass/fail (`gatesSurviveSmallBoardRectErrors`).
 
+13. **Boards can have notches: grid cells showing grass/frame are `BlockColor.WALL`, a fixed block** (level 20).
+    Read as empty floor, the bot dragged a block into the frame ("didn't move after 3 tries"). Gates on the
+    inner edges of a notch are not supported yet (none seen). Test: `docs/bug_level20_notched_board.jpg`.
+
 ## Release checklist
 
 1. Bump `versionCode` (+1) and `versionName` (`X.Y.Z`) in `app/build.gradle.kts`.

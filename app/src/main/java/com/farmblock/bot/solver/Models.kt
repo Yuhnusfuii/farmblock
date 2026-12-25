@@ -13,10 +13,13 @@ enum class BlockColor(val label: String, val argb: Int) {
     PINK("Pink", 0xFFE458E7.toInt()),
     PURPLE("Purple", 0xFF8E44D8.toInt()),
     GRAY_STONE("GrayStone", 0xFF8A9BB0.toInt()),
-    EMPTY_BROWN("EmptyBrown", 0xFF7E5134.toInt());
+    EMPTY_BROWN("EmptyBrown", 0xFF7E5134.toInt()),
+
+    /** A cell of the bounding grid that is not part of the board (notch in the frame). Always fixed. */
+    WALL("Wall", 0xFF4A3226.toInt());
 
     /** True for colors that represent a real, colored (exit-able) block. */
-    val isBlockColor: Boolean get() = this != GRAY_STONE && this != EMPTY_BROWN
+    val isBlockColor: Boolean get() = this != GRAY_STONE && this != EMPTY_BROWN && this != WALL
 }
 
 /** Movement restriction of a block. `<->` arrow blocks are [HORIZONTAL]. */
@@ -216,6 +219,7 @@ data class BoardState(
         val grid = Array(rows) { CharArray(cols) { '.' } }
         for (b in blocks) {
             val ch = when {
+                b.color == BlockColor.WALL -> 'X'
                 b.isFixed -> '#'
                 b.color == BlockColor.DARK_GREEN -> 'G'
                 b.color == BlockColor.LIGHT_GREEN -> 'g'
