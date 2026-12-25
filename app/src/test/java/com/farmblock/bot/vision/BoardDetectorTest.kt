@@ -276,6 +276,40 @@ class BoardDetectorTest {
         }
     }
 
+    /**
+     * Regression for "#12 Yellow" still failing on the phone: the lowest cell of the purple gate on level 19
+     * was barely recognized, so tiny differences to the fixture lost it. Gates must survive a board
+     * rectangle that is a few pixels off and a slightly darker or brighter screen.
+     */
+    @Test
+    fun gatesSurviveSmallBoardRectErrors() {
+        for (name in listOf(
+            "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
+            "bug_level13_touching_blocks", "bug_level10_colors", "bug_level9_timeout_after_2_steps",
+        )) {
+            val img = loadDoc("$name.jpg") ?: continue
+            val d = BoardDetector().detect(img, GridSpec.AUTO)!!
+            val st = d.boardState
+            for (left in listOf(-5, 0, 5)) for (right in listOf(-5, 0, 5)) {
+                val outer = d.boardRect.copy(left = d.boardRect.left + left, right = d.boardRect.right + right)
+                val got = BoardDetector().analyzeGrid(img, outer, d.gridRect, st.rows, st.cols).boardState
+                assertEquals("$name $left $right", st.gates.toSet(), got.gates.toSet())
+            }
+            for (gain in listOf(0.93f, 1.07f)) {
+                val shaded = PixelImage(img.width, img.height, IntArray(img.pixels.size) { i ->
+                    val p = img.pixels[i]
+                    var out = 0xFF
+                    for (shift in intArrayOf(16, 8, 0)) {
+                        out = (out shl 8) or (((p shr shift) and 0xFF) * gain).toInt().coerceAtMost(255)
+                    }
+                    out
+                })
+                val got = BoardDetector().analyzeGrid(shaded, d.boardRect, d.gridRect, st.rows, st.cols).boardState
+                assertEquals("$name gain $gain", st.gates.toSet(), got.gates.toSet())
+            }
+        }
+    }
+
     /** Bilinear resize. */
     private fun resized(img: PixelImage, width: Int): PixelImage {
         val k = img.width.toFloat() / width

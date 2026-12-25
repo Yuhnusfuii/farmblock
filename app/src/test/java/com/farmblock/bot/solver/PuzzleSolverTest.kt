@@ -336,7 +336,7 @@ class PuzzleSolverTest {
         val b = Block(1, RED, listOf(Cell(1, 1)), inner = BLUE)
         val res = solver.solve(BoardState(3, 3, listOf(b), listOf(Gate(Edge.RIGHT, 1, 1, RED))))
         assertFalse(res.solved)
-        assertTrue(res.message, res.message.startsWith("No gate reachable"))
+        assertTrue(res.message, res.message.startsWith("No gate reachable") && "inner Blue" in res.message)
     }
 
     /** Random small boards with layered blocks: same optimum as a plain BFS that uses only the public rules. */

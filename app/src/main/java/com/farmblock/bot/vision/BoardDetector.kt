@@ -652,7 +652,13 @@ class BoardDetector(
         return gates
     }
 
-    /** Color of the frame strip beside border cell [idx] on [edge], or null if plain wood. */
+    /**
+     * Color of the frame strip beside border cell [idx] on [edge], or null if plain wood.
+     *
+     * The board is drawn in perspective: its left and right edges lean outwards towards the bottom, by the
+     * same amount on every level. Sampling a vertical strip instead reads grass at the top and the blocks
+     * at the bottom (level 19: only half of the samples of the lowest gate cell hit the gate).
+     */
     private fun classifyFrame(
         img: PixelImage, outer: BoardRect, grid: BoardRect, cellW: Float, cellH: Float, edge: Edge, idx: Int,
     ): BlockColor? {
@@ -660,17 +666,25 @@ class BoardDetector(
         var total = 0
         val alongSamples = 9
         val acrossSamples = 4
+        val lean = EDGE_LEAN * (outer.width / 2) / img.width
+        // how far the real side edges are outside the rectangle at height y
+        fun spread(y: Float) = lean * (y - (outer.top + EDGE_PIVOT * outer.height))
         for (a in 0 until alongSamples) {
             val fa = 0.2f + 0.6f * a / (alongSamples - 1)
             for (b in 0 until acrossSamples) {
                 val fb = 0.25f + 0.5f * b / (acrossSamples - 1) // 0 = outer border, 1 = grid edge
                 val x: Float
                 val y: Float
+                val side = (0.12f + 0.20f * b / (acrossSamples - 1)) * cellW // inwards from the real side edge
                 when (edge) {
-                    Edge.TOP -> { x = grid.left + (idx + fa) * cellW; y = outer.top + (grid.top - outer.top) * fb }
-                    Edge.BOTTOM -> { x = grid.left + (idx + fa) * cellW; y = outer.bottom - (outer.bottom - grid.bottom) * fb }
-                    Edge.LEFT -> { y = grid.top + (idx + fa) * cellH; x = outer.left + (grid.left - outer.left) * fb }
-                    Edge.RIGHT -> { y = grid.top + (idx + fa) * cellH; x = outer.right - (outer.right - grid.right) * fb }
+                    Edge.TOP, Edge.BOTTOM -> {
+                        y = if (edge == Edge.TOP) outer.top + (grid.top - outer.top) * fb
+                        else outer.bottom - (outer.bottom - grid.bottom) * fb
+                        val stretch = 1 + 2 * spread(y) / outer.width
+                        x = outer.centerX + (grid.left + (idx + fa) * cellW - outer.centerX) * stretch
+                    }
+                    Edge.LEFT -> { y = grid.top + (idx + fa) * cellH; x = outer.left - spread(y) + side }
+                    Edge.RIGHT -> { y = grid.top + (idx + fa) * cellH; x = outer.right + spread(y) - side }
                 }
                 val c = ColorClassifier.classify(img.get(x.roundToInt(), y.roundToInt())) ?: continue
                 votes[c.ordinal]++
@@ -678,6 +692,16 @@ class BoardDetector(
             }
         }
         if (total == 0) return null
+        // Gates are strongly shaded: an orange gate looks partly yellow at its rim and a light green one
+        // partly dark green in the shadow, but hardly ever the other way round. So a minority is enough.
+        fun resolve(color: BlockColor, lookalike: BlockColor) {
+            val sum = votes[color.ordinal] + votes[lookalike.ordinal]
+            val wins = votes[color.ordinal] >= GATE_MINORITY * sum
+            votes[color.ordinal] = if (wins) sum else 0
+            votes[lookalike.ordinal] = if (wins) 0 else sum
+        }
+        resolve(BlockColor.ORANGE, BlockColor.YELLOW)       // orange gates ≥ 38% orange, yellow ones ≤ 16%
+        resolve(BlockColor.LIGHT_GREEN, BlockColor.DARK_GREEN) // light gates ≥ 40% light, dark ones ≤ 20%
         val best = votes.indices.maxBy { votes[it] }
         val color = BlockColor.entries[best]
         val share = votes[best].toFloat() / (alongSamples * acrossSamples)
@@ -687,6 +711,12 @@ class BoardDetector(
     companion object {
         /** Wooden frame thickness relative to a cell (measured on the reference screenshot ≈ 0.39). */
         const val FRAME_RATIO = 0.39f
+
+        // Perspective of the side edges: slope = EDGE_LEAN · halfBoardWidth / imageWidth; the detected
+        // rectangle touches the real edge at EDGE_PIVOT of the height (60% column rule in findBoardRect).
+        private const val EDGE_LEAN = 0.081f
+        private const val EDGE_PIVOT = 0.4f
+        private const val GATE_MINORITY = 0.27f
         const val MIN_N = 4
         const val MAX_N = 12
         const val DEFAULT_N = 6

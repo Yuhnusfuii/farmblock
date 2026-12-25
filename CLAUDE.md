@@ -118,6 +118,11 @@ These each fixed a real bug. Do not "simplify" them away.
     `BoardDetector.findLayers` paints it over with the outer color before cells are classified.
     Test: `docs/bug_level15_layered_blocks.jpg`.
 
+12. **Side gates are sampled along the leaning edge of the board (`EDGE_LEAN`), not in a vertical strip.** Why:
+    the board is drawn in perspective; at the bottom rows a vertical strip hits the blocks instead of the
+    gate, so level 19 lost one row of the purple gate on the phone although the fixture passed. Check
+    margins, not just pass/fail (`gatesSurviveSmallBoardRectErrors`).
+
 ## Release checklist
 
 1. Bump `versionCode` (+1) and `versionName` (`X.Y.Z`) in `app/build.gradle.kts`.

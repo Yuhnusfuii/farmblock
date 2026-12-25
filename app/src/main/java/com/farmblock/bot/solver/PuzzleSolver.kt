@@ -90,7 +90,10 @@ class PuzzleSolver(
                     AxisConstraint.VERTICAL -> " ^v"
                     AxisConstraint.FREE -> ""
                 }
-                "#${b.id} ${b.color.label}$axis"
+                // say which layer is stuck: the outer color may be fine
+                val outerOk = b.inner != null && board.canEverExit(b.copy(inner = null))
+                val layer = if (outerOk) " (lớp trong / inner ${b.inner?.label})" else ""
+                "#${b.id} ${b.color.label}$axis$layer"
             }
             return Result(false, emptyList(), 0, 0, "No gate reachable for block $desc")
         }
