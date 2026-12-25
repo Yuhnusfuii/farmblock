@@ -140,7 +140,7 @@ class PuzzleSolver(
         }
 
         val ms = System.currentTimeMillis() - start
-        return Result(true, compact(best), expanded, ms, if (optimal) "Solved (optimal)" else "Solved", optimal = optimal)
+        return Result(true, compact(Plans.groupByBlock(board, compact(best))), expanded, ms, if (optimal) "Solved (optimal)" else "Solved", optimal = optimal)
     }
 
     /**

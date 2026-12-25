@@ -73,6 +73,14 @@ class BoardDetector(
     fun detectExact(img: PixelImage, rows: Int, cols: Int): DetectedBoard? =
         findBoardRect(img)?.let { analyze(img, it, rows, cols) }
 
+    /**
+     * Quick look at a board that was detected before: the frame, the outside cells and the gates never change
+     * during a level, so only cells and blocks are read again. Arrows are not looked for. Says nothing about
+     * whether the board is still on the screen; use [detectExact] for that.
+     */
+    fun follow(img: PixelImage, known: DetectedBoard): DetectedBoard =
+        analyzeGrid(img, known.boardRect, known.gridRect, known.boardState.rows, known.boardState.cols, known)
+
     private fun fits(d: DetectedBoard): Boolean =
         min(d.cellWidth, d.cellHeight) / max(d.cellWidth, d.cellHeight) >= MIN_SQUARENESS &&
             d.boardState.unexitableBlocks().isEmpty()
@@ -90,14 +98,22 @@ class BoardDetector(
     }
 
     /** Analyze a known grid rectangle (also used by tests / manual calibration). */
-    fun analyzeGrid(img: PixelImage, outer: BoardRect, gridRect: BoardRect, rows: Int, cols: Int): DetectedBoard {
+    fun analyzeGrid(
+        img: PixelImage, outer: BoardRect, gridRect: BoardRect, rows: Int, cols: Int, known: DetectedBoard? = null,
+    ): DetectedBoard {
         val cellW = gridRect.width / cols
         val cellH = gridRect.height / rows
         val warnings = mutableListOf<String>()
 
         // ---- cells of the bounding grid that are not part of the board
         val view = Perspective(outer, img.width)
-        val outside = List(rows) { r -> List(cols) { c -> offBoardShare(img, view, gridRect, cellW, cellH, r, c) } }
+        val walls = known?.boardState?.blocks?.filter { it.color == BlockColor.WALL }?.flatMap { it.cells }?.toSet()
+        val outside = List(rows) { r ->
+            List(cols) { c ->
+                if (walls != null) Cell(r, c) in walls
+                else offBoardShare(img, view, gridRect, cellW, cellH, r, c) >= WALL_MIN_SHARE
+            }
+        }
 
         // ---- 3. + 4. cell colors and blocks. Inner layers are painted over with the color around them
         // first; candidates that turn out not to match their block's shape are dropped and it is redone.
@@ -109,7 +125,7 @@ class BoardDetector(
             confSum = 0f
             colors = List(rows) { r ->
                 List(cols) { c ->
-                    if (outside[r][c] >= WALL_MIN_SHARE) {
+                    if (outside[r][c]) {
                         confSum += 1f
                         return@List BlockColor.WALL
                     }
@@ -118,7 +134,7 @@ class BoardDetector(
                     color
                 }
             }
-            rawBlocks = groupBlocks(img, layers, gridRect, cellW, cellH, colors, rows, cols)
+            rawBlocks = groupBlocks(img, layers, gridRect, cellW, cellH, colors, rows, cols, arrows = known == null)
             val byBlock = rawBlocks.associateWith { b -> layers.items.filter { it.matches(b) } }
             val valid = byBlock.values.filter { it.size == 1 }.map { it.single() }
             if (valid.size == layers.items.size) {
@@ -129,7 +145,7 @@ class BoardDetector(
         }
 
         // ---- 5. gates
-        val gates = repairShades(detectGates(img, view, gridRect, cellW, cellH, colors), rawBlocks)
+        val gates = known?.boardState?.gates ?: repairShades(detectGates(img, view, gridRect, cellW, cellH, colors), rawBlocks)
         val blocks = repairConstraints(rawBlocks, gates, rows, cols, warnings)
 
         // ---- confidence
@@ -519,7 +535,7 @@ class BoardDetector(
 
     private fun groupBlocks(
         img: PixelImage, layers: Layers, grid: BoardRect, cellW: Float, cellH: Float,
-        colors: List<List<BlockColor>>, rows: Int, cols: Int,
+        colors: List<List<BlockColor>>, rows: Int, cols: Int, arrows: Boolean,
     ): List<Block> {
         val label = Array(rows) { IntArray(cols) { -1 } }
         val blocks = mutableListOf<Block>()
@@ -544,7 +560,7 @@ class BoardDetector(
                 }
             }
             val fixed = !color.isBlockColor // stone or wall
-            val constraint = if (fixed) AxisConstraint.FREE else detectArrow(img, grid, cellW, cellH, cells, color)
+            val constraint = if (fixed || !arrows) AxisConstraint.FREE else detectArrow(img, grid, cellW, cellH, cells, color)
             blocks += Block(nextId++, color, cells.sortedWith(compareBy({ it.r }, { it.c })), constraint, fixed)
         }
         return blocks

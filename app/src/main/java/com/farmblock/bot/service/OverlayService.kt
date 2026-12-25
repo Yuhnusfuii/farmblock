@@ -30,6 +30,7 @@ import com.farmblock.bot.MainActivity
 import com.farmblock.bot.R
 import com.farmblock.bot.solver.BoardState
 import com.farmblock.bot.solver.Move
+import com.farmblock.bot.vision.BoardRect
 import com.farmblock.bot.vision.DebugRenderer
 import com.farmblock.bot.vision.DetectedBoard
 import kotlinx.coroutines.CancellationException
@@ -243,10 +244,18 @@ class OverlayService : Service(), BotEngine.Ui {
         scope.launch { debugView?.update(detected, state, next) }
     }
 
-    override suspend fun beforeCapture() = withContext(Dispatchers.Main) {
+    override suspend fun beforeCapture(area: BoardRect?) = withContext(Dispatchers.Main) {
+        // nothing of ours over the part that will be looked at → no need to hide it (saves time and flicker)
+        if (area != null && !settings.debugOverlay && !panelCovers(area)) return@withContext
         debugView?.alpha = 0f
         panel?.alpha = 0f
         delay(120) // let the compositor drop our windows from the next frame
+    }
+
+    private fun panelCovers(area: BoardRect): Boolean {
+        val v = panel ?: return false
+        val at = IntArray(2).also(v::getLocationOnScreen)
+        return at[0] < area.right && at[0] + v.width > area.left && at[1] < area.bottom && at[1] + v.height > area.top
     }
 
     override suspend fun afterCapture() = withContext(Dispatchers.Main) {

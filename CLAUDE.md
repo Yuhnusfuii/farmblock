@@ -140,6 +140,17 @@ These each fixed a real bug. Do not "simplify" them away.
     holes, U/L/plus shapes, stairs), `irregularBoardsMatchBruteForce`. Not supported: a fence between two
     adjacent board cells without a missing cell in between (none seen).
 
+15. **An odd screenshot is not a changed board.** `BotEngine.verify` only believes a board that differs from the
+    plan once it stood still (`STABLE_MS`), and then `Plans.resume` picks the plan up again (block stopped a cell
+    short, went out by itself) before anything is solved anew. Why: judging one screenshot taken during an
+    animation made the bot solve again every few moves, and levels ran out of time. Checks after a drag use
+    `BoardDetector.follow` (only cells, ~12x faster than a full detection); a mismatch is confirmed by the full one.
+    `WholeLevelTest` plays whole solutions on edited screenshots.
+
+16. **Consecutive moves of one block are one drag** (`Plans.strokeLength`, still ONE `StrokeDescription`, see 1).
+    `Plans.groupByBlock` reorders solutions for that. After 2 failed drags around a corner the bot goes back to one
+    drag per move. Not confirmed on a phone yet.
+
 ## Release checklist
 
 1. Bump `versionCode` (+1) and `versionName` (`X.Y.Z`) in `app/build.gradle.kts`.

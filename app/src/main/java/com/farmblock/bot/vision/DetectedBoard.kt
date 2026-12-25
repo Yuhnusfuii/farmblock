@@ -4,6 +4,7 @@ import com.farmblock.bot.solver.Block
 import com.farmblock.bot.solver.BoardState
 import com.farmblock.bot.solver.BlockColor
 import com.farmblock.bot.solver.Edge
+import com.farmblock.bot.solver.Move
 
 /** Simple float rectangle in screen pixels (kept platform-independent). */
 data class BoardRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
@@ -47,6 +48,17 @@ data class DetectedBoard(
             dr * dr + dc * dc
         }
         return cellCenterX(cell.c + 0.5) to cellCenterY(cell.r + 0.5)
+    }
+
+    /** Points of a single drag that plays [moves], all of which move [block] (now at its first position). */
+    fun dragPath(block: Block, moves: List<Move>): List<Pair<Float, Float>> {
+        val points = mutableListOf(grabPoint(block))
+        var b = block
+        for (m in moves) {
+            b = b.translated(m.dr, m.dc)
+            points += if (m.exitEdge != null) exitPoint(b, m.exitEdge) else grabPoint(b)
+        }
+        return points
     }
 
     /** Screen point just beyond the gate the block uses on [edge], aligned with its grab point, for exit drags. */

@@ -487,6 +487,7 @@ class PuzzleSolverTest {
                 layer = layer.flatMap { b -> moves(b).map { b.apply(it) } }.filter { seen.add(it) }.toSet()
             }
             assertEquals(board.toString(), moves(board), solver.legalMoves(board).toSet())
+            assertTrue(moves(board).all { Plans.canPlay(board, it) })
             val res = solver.solve(board)
             assertEquals(board.toString(), layer.isNotEmpty(), res.solved)
             if (res.solved) {
