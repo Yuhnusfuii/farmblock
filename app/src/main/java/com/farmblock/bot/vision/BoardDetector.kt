@@ -257,7 +257,9 @@ class BoardDetector(
             val cw = outer.width / (c + 2 * frameRatio)
             val ch = outer.height / (r + 2 * frameRatio)
             val squareness = min(cw, ch) / max(cw, ch)
-            if (squareness < 0.88f) continue
+            // Real cells are square (≥ 0.97 measured). One row too many still gives ~0.90 on tall boards, and
+            // the edges of inner layers can make it win on alignment (level 19: 6x9 was read as 6x10).
+            if (squareness < MIN_SQUARENESS) continue
             val total = sc * sr * squareness
             if (total > bestScore) { bestScore = total; best = r to c }
         }
@@ -446,16 +448,18 @@ class BoardDetector(
 
     /** True when a dark seam separates two adjacent same-colored cells (= two different blocks). */
     private fun hasSeam(img: PixelImage, layers: Layers, grid: BoardRect, cellW: Float, cellH: Float, a: Cell, b: Cell): Boolean =
-        seamRatio(img, layers, grid, cellW, cellH, a, b) < SEAM_MAX_REL_V
+        seamRatio(img, layers, grid, cellW, cellH, a, b) < SEAM_MAX_REL
 
     /**
      * Brightness of the darkest straight line running along the shared boundary of two adjacent cells,
-     * relative to the block body. ≈1 inside one block, ≤ ~0.86 between two touching blocks.
+     * relative to the block body. ≈1 inside one block, ≤ ~0.87 between two touching blocks.
+     * Brightness is the mean of R, G and B, not HSV value: V saturates at 1 on light colors, which hid the
+     * seam between two light blue blocks (level 19).
      *
      * The board is drawn in perspective, so a real boundary can be ~0.18 cell away from the uniform grid
      * line; a wide band is searched. What tells a (shallow) seam from the faces drawn on the blocks is
      * that it is a line: dark at the SAME offset on nearly every scan line across the boundary.
-     * A seam never crosses an inner layer, so those pixels count as bright.
+     * A seam never crosses an inner layer, so those pixels are skipped (infinitely bright).
      */
     private fun seamRatio(img: PixelImage, layers: Layers, grid: BoardRect, cellW: Float, cellH: Float, a: Cell, b: Cell): Float {
         val horizontalNeighbor = a.r == b.r
@@ -470,8 +474,9 @@ class BoardDetector(
                 x = grid.left + (a.c + t) * cellW
                 y = grid.top + (max(a.r, b.r) + f) * cellH
             }
-            if (layers.at(x, y) != null) return 1f
-            return Hsv.of(img.get(x.roundToInt(), y.roundToInt())).v
+            if (layers.at(x, y) != null) return Float.MAX_VALUE
+            val p = img.get(x.roundToInt(), y.roundToInt())
+            return (((p shr 16) and 0xFF) + ((p shr 8) and 0xFF) + (p and 0xFF)) / 765f
         }
         val ts = FloatArray(SEAM_LINES) { 0.2f + 0.6f * it / (SEAM_LINES - 1) }
 
@@ -480,13 +485,13 @@ class BoardDetector(
         val profile = FloatArray(2 * steps + 1) { k ->
             FloatArray(SEAM_LINES) { v((k - steps) * SEAM_STEP, ts[it]) }.also { it.sort() }[SEAM_LINES - 2]
         }
-        // sustained over 3 samples (~0.04 cell), so 1-px compression fringes don't count
-        val seam = (0..profile.size - 3).minOf { max(profile[it], max(profile[it + 1], profile[it + 2])) }
+        // two neighboring samples must be dark, so 1-px compression fringes don't count
+        val seam = (0..profile.size - 2).minOf { max(profile[it], profile[it + 1]) }
 
         val body = ArrayList<Float>()
         for (t in ts) for (k in 0..6) {
             val f = SEAM_SEARCH + 0.04f * k
-            for (value in floatArrayOf(v(f, t), v(-f, t))) if (value < 1f) body += value
+            for (value in floatArrayOf(v(f, t), v(-f, t))) if (value <= 1f) body += value
         }
         if (body.isEmpty()) return 1f
         body.sort()
@@ -683,7 +688,7 @@ class BoardDetector(
         /** Wooden frame thickness relative to a cell (measured on the reference screenshot ≈ 0.39). */
         const val FRAME_RATIO = 0.39f
         const val MIN_N = 4
-        const val MAX_N = 10
+        const val MAX_N = 12
         const val DEFAULT_N = 6
 
         /** Correct grids measure ≥ 0.98; level 10 (6x6) read as 7x8 gives 0.87. */
@@ -699,7 +704,7 @@ class BoardDetector(
 
         // seam between touching same-colored blocks
         private const val SEAM_LINES = 7
-        private const val SEAM_MAX_REL_V = 0.93f    // phone screenshots: seams ≤ 0.88, block interiors ≥ 0.98
+        private const val SEAM_MAX_REL = 0.90f    // phone screenshots at 5 sizes: seams ≤ 0.87, block interiors ≥ 0.94
         private const val SEAM_SEARCH = 0.26f       // how far from the grid line a boundary may be (cells)
         private const val SEAM_STEP = 0.02f
 

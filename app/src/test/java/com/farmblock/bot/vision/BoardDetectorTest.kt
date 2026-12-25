@@ -229,6 +229,73 @@ class BoardDetectorTest {
         assertTrue(res.message, res.solved)
     }
 
+    /**
+     * Regression for "No gate reachable for block #12 Yellow": level 19 is 6x9, but the edges of its many
+     * inner layers made auto-detection pick 6x10. It also has both greens and plus-shaped blocks.
+     */
+    @Test
+    fun readsLevel19() {
+        val img = loadDoc("bug_level19_layers_greens.jpg")
+        assumeTrue("phone screenshot not found", img != null)
+        val got = BoardDetector().detect(img!!, GridSpec.AUTO)!!.boardState
+        assertEquals(
+            "..YYGG\n.G.g.G\nGGGg.G\n.GPPPR\nV.bP.R\nVbbbb.\nYggbbb\nYOOVb.\nYY.VV.",
+            got.toAscii(),
+        )
+        assertEquals(
+            mapOf(
+                Cell(0, 4) to (BlockColor.DARK_GREEN to BlockColor.RED),
+                Cell(1, 1) to (BlockColor.DARK_GREEN to BlockColor.ORANGE),
+                Cell(3, 2) to (BlockColor.PINK to BlockColor.LIGHT_BLUE),
+                Cell(4, 2) to (BlockColor.LIGHT_BLUE to BlockColor.PINK),
+                Cell(5, 4) to (BlockColor.LIGHT_BLUE to BlockColor.PINK),
+                Cell(6, 0) to (BlockColor.YELLOW to BlockColor.PURPLE),
+                Cell(7, 3) to (BlockColor.PURPLE to BlockColor.ORANGE),
+            ),
+            got.blocks.filter { it.inner != null }.associate { it.cells.first() to (it.color to it.inner) },
+        )
+        assertEquals(13, got.blocks.size)
+        val res = PuzzleSolver().solve(got)
+        assertTrue(res.message, res.solved)
+    }
+
+    /** The fixtures are downscaled; the phone's real captures are larger. The result must not depend on it. */
+    @Test
+    fun detectionDoesNotDependOnResolution() {
+        for (name in listOf(
+            "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
+            "bug_level13_touching_blocks", "bug_level10_colors", "bug_level9_timeout_after_2_steps",
+        )) {
+            val img = loadDoc("$name.jpg") ?: continue
+            val expected = BoardDetector().detect(img, GridSpec.AUTO)!!.boardState
+            for (width in listOf(720, 1080, 1220, 1440)) {
+                val got = BoardDetector().detect(resized(img, width), GridSpec.AUTO)!!.boardState
+                assertTrue("$name @$width\n${got.toAscii()}\n${got.blocks.joinToString("\n")}", got.sameLayoutAs(expected))
+                assertEquals("$name @$width", expected.gates.toSet(), got.gates.toSet())
+            }
+        }
+    }
+
+    /** Bilinear resize. */
+    private fun resized(img: PixelImage, width: Int): PixelImage {
+        val k = img.width.toFloat() / width
+        val height = (img.height / k).toInt()
+        return PixelImage(width, height, IntArray(width * height) { i ->
+            val x = ((i % width + 0.5f) * k - 0.5f).coerceAtLeast(0f)
+            val y = ((i / width + 0.5f) * k - 0.5f).coerceAtLeast(0f)
+            val fx = x - x.toInt()
+            val fy = y - y.toInt()
+            var out = 0xFF
+            for (shift in intArrayOf(16, 8, 0)) {
+                fun ch(dx: Int, dy: Int) = (img.get(x.toInt() + dx, y.toInt() + dy) shr shift) and 0xFF
+                val top = ch(0, 0) * (1 - fx) + ch(1, 0) * fx
+                val bottom = ch(0, 1) * (1 - fx) + ch(1, 1) * fx
+                out = (out shl 8) or (top * (1 - fy) + bottom * fy + 0.5f).toInt()
+            }
+            out
+        })
+    }
+
     @Test
     fun levelsWithoutLayersHaveNone() {
         for (name in listOf(

@@ -95,13 +95,16 @@ These each fixed a real bug. Do not "simplify" them away.
    the grid line.** It must be dark at the same offset on nearly every scan line. Why: seams between touching
    same-colored blocks are only ~13-20% darker, and perspective shifts them up to ~0.18 cell off the uniform
    grid; a deep-dip rule or a narrow band merges blocks → unsolvable. Per-line minima are not enough either:
-   the animal faces also contain dark pixels. Tests: `docs/bug_level9_timeout_after_2_steps.jpg`,
+   the animal faces also contain dark pixels. Brightness = mean RGB, because HSV value saturates on light
+   colors (two touching light blue blocks, level 19). `detectionDoesNotDependOnResolution` guards the margins.
+   Tests: `docs/bug_level9_timeout_after_2_steps.jpg`,
    `docs/bug_level13_touching_blocks.jpg`.
 
 9. **Grid size defaults to `Auto`, and a manual size is only a preference** (`BoardDetector.detect` falls back
    to auto when it doesn't fit). During a level `BotEngine` pins the size with `detectExact`. Why: levels have
    different sizes; a `7x8` left over from level 9 made level 10 (6x6) fail with "No gate reachable".
-   Test: `docs/bug_level10_colors.jpg`.
+   Test: `docs/bug_level10_colors.jpg`. `autoGrid` only accepts nearly square cells (`MIN_SQUARENESS`):
+   edges of inner layers made level 19 (6x9) look like 6x10. Test: `docs/bug_level19_layers_greens.jpg`.
 
 10. **Light and dark blue / green are different colors** (`LIGHT_BLUE`, `LIGHT_GREEN`): blue splits by hue
     (~209 vs ~230), green by brightness because gates and blocks have different hues. Why: on level 14 a dark
