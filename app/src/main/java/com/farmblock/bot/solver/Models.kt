@@ -136,6 +136,26 @@ data class BoardState(
     private fun layoutKeys(): Map<LayoutKey, Int> =
         blocks.groupingBy { LayoutKey(it.color, it.constraint, it.isFixed, it.cells.toSet()) }.eachCount()
 
+    /**
+     * True if [block] could ever leave through some gate of this board, judged only by its color,
+     * shape and [AxisConstraint] (other blocks are ignored). A `<->` block keeps its rows forever, so
+     * it can only use a LEFT/RIGHT gate that already spans those rows; a free block only needs to fit.
+     * A movable block for which this is false makes the level unsolvable – in a real level that means
+     * the board was misdetected.
+     */
+    fun canEverExit(block: Block): Boolean = gates.any { g ->
+        if (g.color != block.color || !block.constraint.allows(g.edge.dr, g.edge.dc)) return@any false
+        val lo = if (g.edge.isHorizontalEdge) block.minC else block.minR
+        val hi = if (g.edge.isHorizontalEdge) block.maxC else block.maxR
+        if (hi - lo + 1 > g.length) return@any false
+        // sliding along the edge (columns for TOP/BOTTOM, rows for LEFT/RIGHT) needs the perpendicular axis
+        val canShiftAlongEdge = if (g.edge.isHorizontalEdge) block.constraint.allows(0, 1) else block.constraint.allows(1, 0)
+        canShiftAlongEdge || (g.covers(lo) && g.covers(hi))
+    }
+
+    /** Movable blocks that can never exit (see [canEverExit]). */
+    fun unexitableBlocks(): List<Block> = blocks.filter { !it.isFixed && !canEverExit(it) }
+
     /** Structural validation: bounds, overlaps, gate ranges. Returns a list of problems (empty if OK). */
     fun validate(): List<String> {
         val problems = mutableListOf<String>()

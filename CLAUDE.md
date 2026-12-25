@@ -19,14 +19,15 @@ export ANDROID_HOME="C:\Users\huyng\AppData\Local\Android\Sdk"     # needs platf
 - Unit tests are plain JVM (`app/src/test`) with `unitTests.isReturnDefaultValues = true`, so Android
   framework calls return 0/null there. Keep solver/vision/update logic pure Kotlin so it stays testable.
   `org.json` is a real `testImplementation` dependency because android.jar only ships stubs.
-- `BoardDetectorTest` reads `docs/reference_level9.jpg`; don't move/rename it.
+- `BoardDetectorTest` reads `docs/reference_level9.jpg` and `docs/bug_level9_phone_overlay.jpg` (real phone
+  screenshot with the debug overlay on); don't move/rename them.
 - Always run the full command above and confirm all tests pass before claiming a change is done.
 
 ## Architecture map (`app/src/main/java/com/farmblock/bot/`)
 
 | Path | Role |
 |---|---|
-| `solver/` | `Models.kt` (`BoardState`, `Block`, `Gate`, `Move`, `sameLayoutAs`), `PuzzleSolver` (A* + exit-first pruning, weighted-A* fallback), `SampleLevels.level9()` |
+| `solver/` | `Models.kt` (`BoardState`, `Block`, `Gate`, `Move`, `sameLayoutAs`, `canEverExit`), `PuzzleSolver` (anytime: fast weighted A* first, then bounded improvement; exit-first pruning), `SampleLevels.level9()` |
 | `vision/` | `BoardDetector` (screenshot → `DetectedBoard`), `ColorClassifier`, `DebugRenderer`, `PixelImage` |
 | `service/BotAccessibilityService` | `takeScreenshot` + `drag()` via `dispatchGesture` |
 | `service/BotEngine` | closed-loop pipeline: capture → detect → solve → drag → verify |
@@ -76,6 +77,18 @@ These each fixed a real bug. Do not "simplify" them away.
      builds are signed with the debug keystore of the machine that built them. APKs from different machines
      can't upgrade each other. Keep one keystore for all published releases, and never commit it or its
      passwords.
+
+6. **`PuzzleSolver` finds a solution FIRST (weighted A*), then improves it within `improveMs`.** Never go
+   back to running the optimal A* first with a big state budget. Why: on level 9 that phase alone took
+   ~5 s on a desktop JVM and >20 s on phones, so the bot showed "Timeout after 20000ms" on solvable boards.
+   Boards where a block can never reach a matching gate (`BoardState.unexitableBlocks()`) are rejected
+   instantly instead of searched until the timeout.
+
+7. **Arrow (`<->`) detection is relative to the block's body color + shape-checked.** Icon pixels =
+   saturation well below the body's (`ARROW_REL_S`) and not darker; the cluster must be centered,
+   elongated and filled like an arrow. Why: the cyan arrow is tinted (S≈0.47) on real phones and was
+   missed by a fixed white threshold, while a plain 2x2 block got a bogus `<->` → unsolvable → timeout.
+   `BoardDetector.repairConstraints` drops an arrow that would make a block unable to ever exit.
 
 ## Release checklist
 

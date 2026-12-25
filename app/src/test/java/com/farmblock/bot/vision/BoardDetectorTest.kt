@@ -2,6 +2,7 @@ package com.farmblock.bot.vision
 
 import com.farmblock.bot.solver.AxisConstraint
 import com.farmblock.bot.solver.BlockColor
+import com.farmblock.bot.solver.Cell
 import com.farmblock.bot.solver.Edge
 import com.farmblock.bot.solver.Gate
 import com.farmblock.bot.solver.PuzzleSolver
@@ -16,8 +17,10 @@ import java.io.File
 /** Runs the real detector on docs/reference_level9.jpg (loaded with ImageIO on the JVM). */
 class BoardDetectorTest {
 
-    private fun loadReference(): PixelImage? {
-        val file = listOf(File("../docs/reference_level9.jpg"), File("docs/reference_level9.jpg")).firstOrNull { it.exists() }
+    private fun loadReference(): PixelImage? = loadDoc("reference_level9.jpg")
+
+    private fun loadDoc(name: String): PixelImage? {
+        val file = listOf(File("../docs/$name"), File("docs/$name")).firstOrNull { it.exists() }
             ?: return null
         // javax.imageio is not on the Android compile classpath, but it exists in the JVM running the tests.
         val img = Class.forName("javax.imageio.ImageIO").getMethod("read", File::class.java).invoke(null, file)
@@ -78,6 +81,31 @@ class BoardDetectorTest {
         val res = PuzzleSolver().solve(got)
         assertTrue(res.message, res.solved)
         println("Detected board solved in ${res.moves.size} moves")
+    }
+
+    /**
+     * Regression for the "Timeout after 20000ms" bug: a real phone screenshot of level 9 (taken with the
+     * debug overlay on). The cyan `<->` arrow is tinted (S≈0.47) and was missed by the old fixed white
+     * threshold, while the plain 2x2 blue block got a bogus `<->` – which made the level unsolvable, so
+     * the solver searched until the timeout.
+     */
+    @Test
+    fun detectsArrowsOnPhoneScreenshot() {
+        val img = loadDoc("bug_level9_phone_overlay.jpg")
+        assumeTrue("phone screenshot not found", img != null)
+        val got = BoardDetector().detect(img!!, GridSpec.AUTO)!!.boardState
+        val expected = SampleLevels.level9()
+        // Layout (colors, cells, stones) and gates must match exactly.
+        fun shape(b: com.farmblock.bot.solver.Block) = listOf(b.color, b.cells.toSet(), b.isFixed)
+        assertEquals(got.toAscii(), expected.blocks.map(::shape).toSet(), got.blocks.map(::shape).toSet())
+        assertEquals(expected.gates.toSet(), got.gates.toSet())
+        // Arrows: only checked on the blocks involved in the bug. In this screenshot the overlay's white
+        // cell borders and labels are drawn over every block (real captures hide the overlay), which can
+        // fake an arrow elsewhere, e.g. on the pink T whose centroid sits on a drawn cell border.
+        fun constraintAt(r: Int, c: Int) = got.blocks.single { Cell(r, c) in it.cells }.constraint
+        assertEquals("2x2 blue (6,0)", AxisConstraint.FREE, constraintAt(6, 0))
+        assertEquals("orange (6,2)", AxisConstraint.HORIZONTAL, constraintAt(6, 2))
+        assertEquals("cyan (7,2)", AxisConstraint.HORIZONTAL, constraintAt(7, 2))
     }
 
     @Test

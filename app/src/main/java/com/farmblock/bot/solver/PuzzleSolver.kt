@@ -11,20 +11,31 @@ package com.farmblock.bot.solver
  *    and the straight path from each cell to the edge is free of other blocks.
  *  - Goal: every non-fixed block has exited.
  *
- * Search:
- *  - Cost = number of moves. Heuristic h = Σ over remaining movable blocks of (1 + 1 if the block is
- *    not aligned with any matching gate). Admissible and consistent → phase 1 (plain A*) is optimal.
+ * Search (anytime):
+ *  - Phase 1 (fast): weighted A* (f = g + 3·h') with an informed, inadmissible heuristic h' that also
+ *    counts blockers. Finds *a* solution in a few thousand states even on large levels.
+ *  - Phase 2 (improve): a schedule of searches with decreasing weight, ending with plain A* on the
+ *    admissible heuristic h = Σ (1 + 1 if not aligned with a matching gate). Every phase-2 search is
+ *    branch-and-bound: successors with g + h ≥ best solution length are pruned. Phase 2 stops at its
+ *    time/state budget and keeps the best solution found; if the final admissible search exhausts its
+ *    (bounded) space, the best solution is proven optimal.
  *  - Exit-first pruning: if any block can exit, that exit is the only successor. Removing a block
  *    never restricts the others, so completeness and optimality are preserved.
  *  - Canonical state hashing: interchangeable blocks (same color, shape, constraint) are stored in
  *    sorted order, so permutations of identical blocks are the same state.
- *  - If the optimal search exceeds its budget, phase 2 runs weighted A* (f = g + w·h') with a more
- *    informative (inadmissible) heuristic to find *a* solution quickly.
+ *  - Boards with a block that can never reach a matching gate (wrong color/size/axis, usually a
+ *    misdetection) are rejected immediately instead of searching until the timeout.
+ *
+ * (Earlier versions ran the optimal search first with a 600k-state budget; on a phone that alone took
+ * longer than the 20 s timeout on level 9, so the bot reported "Timeout" on solvable boards.)
  */
 class PuzzleSolver(
     private val maxStates: Int = 3_000_000,
     private val timeoutMs: Long = 20_000,
-    private val optimalBudget: Int = 600_000,
+    /** Wall-clock budget for phase 2 (improving the first solution). */
+    private val improveMs: Long = 3_000,
+    /** State budget for each phase-2 search. */
+    private val improveBudget: Int = 250_000,
 ) {
     data class Result(
         val solved: Boolean,
@@ -57,35 +68,67 @@ class PuzzleSolver(
 
     // ---------------------------------------------------------------- search
 
-    fun solve(board: BoardState): Result {
+    /**
+     * Solves [board]. [shouldStop] is polled regularly (e.g. coroutine cancellation); when it returns
+     * true the search ends early with the best solution found so far, if any.
+     */
+    fun solve(board: BoardState, shouldStop: () -> Boolean = { false }): Result {
         val start = System.currentTimeMillis()
         val problems = board.validate()
         if (problems.isNotEmpty()) return Result(false, emptyList(), 0, 0, "Invalid board: " + problems.joinToString("; "))
         if (board.isSolved) return Result(true, emptyList(), 0, 0, "Already solved", optimal = true)
 
-        val ctx = Context(board)
-        val unexitable = ctx.movable.filter { ctx.gatesFor[it].isEmpty() }
-        if (unexitable.isNotEmpty()) {
-            return Result(false, emptyList(), 0, 0, "No matching gate for blocks ${unexitable.map { ctx.blocks[it].id }}")
+        val stuck = board.unexitableBlocks()
+        if (stuck.isNotEmpty()) {
+            val desc = stuck.joinToString { b ->
+                val axis = when (b.constraint) {
+                    AxisConstraint.HORIZONTAL -> " <->"
+                    AxisConstraint.VERTICAL -> " ^v"
+                    AxisConstraint.FREE -> ""
+                }
+                "#${b.id} ${b.color.label}$axis"
+            }
+            return Result(false, emptyList(), 0, 0, "No gate reachable for block $desc")
         }
 
+        val ctx = Context(board)
         val deadline = start + timeoutMs
-        val p1 = search(ctx, weight = 1, informed = false, budget = minOf(optimalBudget, maxStates), deadline = deadline)
-        if (p1.moves != null) {
-            return Result(true, compact(p1.moves), p1.expanded, System.currentTimeMillis() - start, "Solved (optimal)", optimal = true)
+
+        // ---- phase 1: fast weighted A*
+        val first = search(ctx, gWeight = 1, hWeight = 3, informed = true, budget = maxStates, deadline = deadline, shouldStop = shouldStop)
+        var expanded = first.expanded
+        if (first.moves == null) {
+            val ms = System.currentTimeMillis() - start
+            return when {
+                first.exhausted -> Result(false, emptyList(), expanded, ms, "No solution exists")
+                shouldStop() -> Result(false, emptyList(), expanded, ms, "Stopped")
+                System.currentTimeMillis() >= deadline -> Result(false, emptyList(), expanded, ms, "Timeout after ${timeoutMs}ms")
+                else -> Result(false, emptyList(), expanded, ms, "State limit reached ($maxStates)")
+            }
         }
-        if (p1.exhausted) {
-            return Result(false, emptyList(), p1.expanded, System.currentTimeMillis() - start, "No solution exists")
+
+        // ---- phase 2: improve with decreasing weights, bounded by the best length found so far
+        var best: List<Move> = first.moves
+        var optimal = false
+        val improveDeadline = minOf(deadline, System.currentTimeMillis() + improveMs)
+        phases@ for ((wg, wh, informed) in IMPROVE_SCHEDULE) {
+            // repeat a phase while it keeps finding shorter solutions (the tighter bound changes the search)
+            while (true) {
+                if (System.currentTimeMillis() >= improveDeadline || shouldStop()) break@phases
+                val r = search(
+                    ctx, wg, wh, informed, budget = improveBudget, deadline = improveDeadline,
+                    shouldStop = shouldStop, bound = best.size,
+                )
+                expanded += r.expanded
+                // An exhausted bounded search proves that nothing shorter than `best` exists.
+                if (r.exhausted && r.moves == null) { optimal = true; break@phases }
+                if (r.moves == null || r.moves.size >= best.size) break
+                best = r.moves
+            }
         }
-        val p2 = search(ctx, weight = 3, informed = true, budget = maxStates - p1.expanded, deadline = deadline)
-        val total = p1.expanded + p2.expanded
+
         val ms = System.currentTimeMillis() - start
-        return when {
-            p2.moves != null -> Result(true, compact(p2.moves), total, ms, "Solved (weighted A*)")
-            p2.exhausted -> Result(false, emptyList(), total, ms, "No solution exists")
-            System.currentTimeMillis() >= deadline -> Result(false, emptyList(), total, ms, "Timeout after ${timeoutMs}ms")
-            else -> Result(false, emptyList(), total, ms, "State limit reached ($maxStates)")
-        }
+        return Result(true, compact(best), expanded, ms, if (optimal) "Solved (optimal)" else "Solved", optimal = optimal)
     }
 
     /**
@@ -111,15 +154,30 @@ class PuzzleSolver(
 
     private class SearchOutcome(val moves: List<Move>?, val expanded: Int, val exhausted: Boolean)
 
-    private fun search(ctx: Context, weight: Int, informed: Boolean, budget: Int, deadline: Long): SearchOutcome {
+    /**
+     * Best-first search with priority `gWeight·g + hWeight·h` (h informed or admissible). Successors whose
+     * `g + h_admissible ≥ bound` are pruned, so with a finite [bound] only strictly shorter solutions are
+     * returned and `exhausted` means none exists.
+     */
+    private fun search(
+        ctx: Context,
+        gWeight: Int,
+        hWeight: Int,
+        informed: Boolean,
+        budget: Int,
+        deadline: Long,
+        shouldStop: () -> Boolean,
+        bound: Int = Int.MAX_VALUE,
+    ): SearchOutcome {
         val n = ctx.n
         val store = StateStore(n)
         val queue = BucketQueue()
 
         val init = ctx.initialPositions()
         ctx.canonicalize(init)
+        if (ctx.h(init, informed = false) >= bound) return SearchOutcome(null, 0, exhausted = true)
         val root = store.insert(init, parent = -1, move = 0, g = 0)
-        queue.push(weight * ctx.h(init, informed), root)
+        queue.push(hWeight * ctx.h(init, informed), root)
 
         var expanded = 0
         val pos = IntArray(n)
@@ -132,7 +190,7 @@ class PuzzleSolver(
             store.close(node)
             if (ctx.remaining(pos) == 0) return SearchOutcome(store.path(node, ctx), expanded, exhausted = false)
             if (++expanded >= budget) return SearchOutcome(null, expanded, exhausted = false)
-            if ((expanded and 0x3FF) == 0 && System.currentTimeMillis() > deadline) {
+            if ((expanded and 0x3FF) == 0 && (System.currentTimeMillis() > deadline || shouldStop())) {
                 return SearchOutcome(null, expanded, exhausted = false)
             }
 
@@ -143,15 +201,17 @@ class PuzzleSolver(
                 val tmp = pos.copyOf()
                 tmp[blockIdx] = if (edgeOrd >= 0) -1 else pos[blockIdx] + dr * ctx.cols + dc
                 ctx.canonicalize(tmp)
-                val move = encodeMove(blockIdx, dr, dc, edgeOrd)
                 val existing = store.find(tmp)
+                if (existing >= 0 && store.g(existing) <= ng) return
+                val hAdm = ctx.h(tmp, informed = false)
+                if (ng + hAdm >= bound) return
+                val f = gWeight * ng + hWeight * (if (informed) ctx.h(tmp, informed = true) else hAdm)
+                val move = encodeMove(blockIdx, dr, dc, edgeOrd)
                 if (existing >= 0) {
-                    if (store.g(existing) <= ng) return
                     store.update(existing, node, move, ng) // found a cheaper path → reopen
-                    queue.push(ng + weight * ctx.h(tmp, informed), existing)
+                    queue.push(f, existing)
                 } else {
-                    val idx = store.insert(tmp, node, move, ng)
-                    queue.push(ng + weight * ctx.h(tmp, informed), idx)
+                    queue.push(f, store.insert(tmp, node, move, ng))
                 }
             }
 
@@ -172,6 +232,19 @@ class PuzzleSolver(
                 ctx.forEachSlide(i, pos[i], occ) { dr, dc -> push(i, dr, dc, -1) }
             }
         }
+    }
+
+    private data class Phase(val gWeight: Int, val hWeight: Int, val informed: Boolean)
+
+    private companion object {
+        /** Phase-2 searches, from greedy to optimal. The last one (admissible, weight 1) can prove optimality. */
+        val IMPROVE_SCHEDULE = listOf(
+            Phase(1, 2, informed = true),
+            Phase(1, 1, informed = true),
+            Phase(3, 2, informed = true),
+            Phase(2, 1, informed = true),
+            Phase(1, 1, informed = false),
+        )
     }
 
     // ---------------------------------------------------------------- move encoding
@@ -251,23 +324,28 @@ class PuzzleSolver(
             return h
         }
 
+        /** Scratch marks for [minBlockers] (a block is "seen" when its entry equals the current stamp). */
+        private val seenStamp = IntArray(n)
+        private var stamp = 0
+
         /** Minimum number of distinct blocks in the way between block i and any matching gate edge. */
         private fun minBlockers(i: Int, p: Int, occ: IntArray): Int {
             val r0 = p / cols
             val c0 = p % cols
             var best = Int.MAX_VALUE
             for (g in gatesFor[i]) {
-                val seen = HashSet<Int>()
+                if (++stamp == Int.MAX_VALUE) { seenStamp.fill(0); stamp = 1 }
+                var seen = 0
                 for (j in offR[i].indices) {
                     var rr = r0 + offR[i][j] + g.edge.dr
                     var cc = c0 + offC[i][j] + g.edge.dc
                     while (rr in 0 until rows && cc in 0 until cols) {
                         val o = occ[rr * cols + cc]
-                        if (o != -1 && o != i) seen += o
+                        if (o != -1 && o != i && seenStamp[o] != stamp) { seenStamp[o] = stamp; seen++ }
                         rr += g.edge.dr; cc += g.edge.dc
                     }
                 }
-                if (seen.size < best) best = seen.size
+                if (seen < best) best = seen
             }
             return if (best == Int.MAX_VALUE) 0 else best
         }

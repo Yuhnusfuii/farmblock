@@ -11,6 +11,7 @@ import com.farmblock.bot.vision.DetectedBoard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
@@ -104,9 +105,13 @@ class BotEngine(
         }
 
         ui.status("🧠 Solving ${st.cols}x${st.rows}, ${st.blocks.count { !it.isFixed }} blocks…")
-        val res = withContext(Dispatchers.Default) { solver.solve(st) }
+        val job = coroutineContext.job
+        // shouldStop lets the Stop button abort a long search instead of waiting for the timeout
+        val res = withContext(Dispatchers.Default) { solver.solve(st) { !job.isActive } }
         Log.i(TAG, "solve: ${res.message} moves=${res.moves.size} states=${res.statesExplored} ${res.timeMs}ms")
         if (!res.solved) {
+            detected.warnings.forEach { Log.w(TAG, "detector: $it") }
+            Log.w(TAG, "unsolved board:\n${st.toAscii()}\n${st.blocks.joinToString("\n")}")
             ui.status("❌ ${res.message} (conf ${"%.0f".format(detected.confidence * 100)}%)")
             return Plan(detected, res)
         }

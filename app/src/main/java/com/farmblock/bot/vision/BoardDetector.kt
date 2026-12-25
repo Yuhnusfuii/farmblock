@@ -8,6 +8,7 @@ import com.farmblock.bot.solver.BoardState
 import com.farmblock.bot.solver.Cell
 import com.farmblock.bot.solver.Edge
 import com.farmblock.bot.solver.Gate
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -80,10 +81,11 @@ class BoardDetector(
         }
 
         // ---- 4. blocks
-        val blocks = groupBlocks(img, gridRect, cellW, cellH, colors, rows, cols)
+        val rawBlocks = groupBlocks(img, gridRect, cellW, cellH, colors, rows, cols)
 
         // ---- 5. gates
         val gates = detectGates(img, outer, gridRect, cellW, cellH, rows, cols)
+        val blocks = repairConstraints(rawBlocks, gates, rows, cols, warnings)
 
         // ---- confidence
         var confidence = confSum / (rows * cols)
@@ -284,7 +286,7 @@ class BoardDetector(
                 }
             }
             val fixed = color == BlockColor.GRAY_STONE
-            val constraint = if (fixed) AxisConstraint.FREE else detectArrow(img, grid, cellW, cellH, cells)
+            val constraint = if (fixed) AxisConstraint.FREE else detectArrow(img, grid, cellW, cellH, cells, color)
             blocks += Block(nextId++, color, cells.sortedWith(compareBy({ it.r }, { it.c })), constraint, fixed)
         }
         return blocks
@@ -320,42 +322,99 @@ class BoardDetector(
         return seams >= 3
     }
 
-    /** Looks for a white `<->` (or vertical) arrow icon around the block centroid. */
-    private fun detectArrow(img: PixelImage, grid: BoardRect, cellW: Float, cellH: Float, cells: List<Cell>): AxisConstraint {
-        val cr = cells.sumOf { it.r + 0.5 } / cells.size
-        val cc = cells.sumOf { it.c + 0.5 } / cells.size
-        val cx = grid.left + cc * cellW
-        val cy = grid.top + cr * cellH
-        val hw = 0.6f * cellW
-        val hh = 0.6f * cellH
+    /**
+     * Looks for the pale `<->` (or vertical) arrow icon at the block centroid.
+     *
+     * Icon pixels are judged *relative to the block's own body color*: much less saturated than the body
+     * and not darker. A fixed "white" threshold missed the cyan-tinted arrow on real phones (S≈0.47).
+     * The pixel cluster must then look like an arrow: centered on the block, elongated, a plausible size
+     * and reasonably filled — this rejects faces/whiskers, highlights and stray light pixels.
+     */
+    private fun detectArrow(
+        img: PixelImage, grid: BoardRect, cellW: Float, cellH: Float, cells: List<Cell>, color: BlockColor,
+    ): AxisConstraint {
+        val cellSet = cells.toHashSet()
+        fun inBlock(x: Float, y: Float): Boolean {
+            val fx = (x - grid.left) / cellW
+            val fy = (y - grid.top) / cellH
+            return fx >= 0 && fy >= 0 && Cell(fy.toInt(), fx.toInt()) in cellSet
+        }
+
+        // ---- body color (median S and V of pixels classified as the block color)
+        val sat = ArrayList<Float>()
+        val vals = ArrayList<Float>()
+        for (cell in cells) for (i in 0 until 7) for (j in 0 until 7) {
+            val x = grid.left + (cell.c + 0.15f + 0.7f * i / 6) * cellW
+            val y = grid.top + (cell.r + 0.15f + 0.7f * j / 6) * cellH
+            val hsv = Hsv.of(img.get(x.roundToInt(), y.roundToInt()))
+            if (ColorClassifier.classify(hsv) == color) { sat += hsv.s; vals += hsv.v }
+        }
+        if (sat.size < 8) return AxisConstraint.FREE
+        sat.sort(); vals.sort()
+        val bodyS = sat[sat.size / 2]
+        val bodyV = vals[vals.size / 2]
+        val maxIconS = min(ARROW_MAX_S, bodyS * ARROW_REL_S)
+        val minIconV = max(ARROW_MIN_V, bodyV * 0.92f)
+
+        // ---- icon pixels in a window around the centroid
+        val cx = grid.left + (cells.sumOf { it.c + 0.5 } / cells.size).toFloat() * cellW
+        val cy = grid.top + (cells.sumOf { it.r + 0.5 } / cells.size).toFloat() * cellH
+        val hw = ARROW_WINDOW * cellW
+        val hh = ARROW_WINDOW * cellH
+        val step = max(1f, cellW / 40f)
         var minX = Float.MAX_VALUE
         var maxX = -Float.MAX_VALUE
         var minY = Float.MAX_VALUE
         var maxY = -Float.MAX_VALUE
         var count = 0
-        val step = max(1f, cellW / 40f)
-        var y = (cy - hh).toFloat()
+        var sumX = 0f
+        var sumY = 0f
+        var y = cy - hh
         while (y <= cy + hh) {
-            var x = (cx - hw).toFloat()
+            var x = cx - hw
             while (x <= cx + hw) {
-                val gx = ((x - grid.left) / cellW).toInt()
-                val gy = ((y - grid.top) / cellH).toInt()
-                if (cells.any { it.r == gy && it.c == gx } && ColorClassifier.isWhiteIcon(img.get(x.roundToInt(), y.roundToInt()))) {
-                    count++
-                    minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+                if (inBlock(x, y)) {
+                    val hsv = Hsv.of(img.get(x.roundToInt(), y.roundToInt()))
+                    if (hsv.s <= maxIconS && hsv.v >= minIconV) {
+                        count++; sumX += x; sumY += y
+                        minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+                    }
                 }
                 x += step
             }
             y += step
         }
-        val area = (2 * hw / step) * (2 * hh / step)
-        if (count < area * 0.012f) return AxisConstraint.FREE
-        val bw = maxX - minX + step
-        val bh = maxY - minY + step
-        return when {
-            bw > bh * 1.8f && bw > cellW * 0.25f -> AxisConstraint.HORIZONTAL
-            bh > bw * 1.8f && bh > cellH * 0.25f -> AxisConstraint.VERTICAL
-            else -> AxisConstraint.FREE
+        if (count < 6) return AxisConstraint.FREE
+
+        // ---- shape checks (in cell units)
+        val bw = (maxX - minX + step) / cellW
+        val bh = (maxY - minY + step) / cellH
+        val offX = abs(sumX / count - cx) / cellW
+        val offY = abs(sumY / count - cy) / cellH
+        val fill = count * step * step / ((maxX - minX + step) * (maxY - minY + step))
+        if (offX > ARROW_MAX_OFFSET || offY > ARROW_MAX_OFFSET || fill < ARROW_MIN_FILL) return AxisConstraint.FREE
+        val long = max(bw, bh)
+        val short = min(bw, bh)
+        if (long < ARROW_MIN_LEN || long > ARROW_MAX_LEN || short > ARROW_MAX_THICK || long < short * ARROW_MIN_ASPECT) {
+            return AxisConstraint.FREE
+        }
+        return if (bw >= bh) AxisConstraint.HORIZONTAL else AxisConstraint.VERTICAL
+    }
+
+    /**
+     * A `<->` / `^v` block whose axis can never bring it to a matching gate is impossible in a real level,
+     * so the arrow was misdetected (highlight, overlay remnant, …). Such blocks are made FREE again;
+     * otherwise the solver would correctly – but uselessly – report the level as unsolvable.
+     */
+    private fun repairConstraints(blocks: List<Block>, gates: List<Gate>, rows: Int, cols: Int, warnings: MutableList<String>): List<Block> {
+        val board = BoardState(rows, cols, blocks, gates)
+        return blocks.map { b ->
+            if (b.isFixed || b.constraint == AxisConstraint.FREE || board.canEverExit(b)) return@map b
+            val relaxed = b.copy(constraint = AxisConstraint.FREE)
+            if (board.canEverExit(relaxed)) {
+                warnings += "Ignored ${b.constraint} arrow on block ${b.id} (${b.color.label}): no gate reachable on that axis"
+                relaxed
+            } else b
         }
     }
 
@@ -419,6 +478,18 @@ class BoardDetector(
         const val MIN_N = 4
         const val MAX_N = 10
         const val DEFAULT_N = 6
+
+        // arrow icon detection (sizes in cell units)
+        private const val ARROW_MAX_S = 0.58f       // icon saturation never above this…
+        private const val ARROW_REL_S = 0.62f       // …and well below the block body's saturation
+        private const val ARROW_MIN_V = 0.78f
+        private const val ARROW_WINDOW = 0.42f      // half-size of the search window around the centroid
+        private const val ARROW_MAX_OFFSET = 0.18f  // icon cluster center must sit on the block centroid
+        private const val ARROW_MIN_FILL = 0.25f
+        private const val ARROW_MIN_LEN = 0.22f
+        private const val ARROW_MAX_LEN = 0.9f
+        private const val ARROW_MAX_THICK = 0.45f
+        private const val ARROW_MIN_ASPECT = 1.6f
         private val NEIGHBORS = listOf(-1 to 0, 1 to 0, 0 to -1, 0 to 1)
 
         fun colorDistance(a: Int, b: Int): Float {

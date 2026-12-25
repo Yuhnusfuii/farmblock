@@ -36,10 +36,4 @@ object ColorClassifier {
         val c = Hsv.of(argb)
         return c.h in 50f..100f && c.s > 0.22f && c.v < 0.72f
     }
-
-    /** White-ish arrow icon pixels. */
-    fun isWhiteIcon(argb: Int): Boolean {
-        val c = Hsv.of(argb)
-        return c.s < 0.40f && c.v > 0.88f
-    }
 }

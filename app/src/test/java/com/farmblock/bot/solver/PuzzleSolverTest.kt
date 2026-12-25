@@ -172,6 +172,65 @@ class PuzzleSolverTest {
         assertTrue(res.moves.filter { it.blockId == 12 || it.blockId == 14 }.all { it.dr == 0 })
     }
 
+    @Test
+    fun level9FirstSolutionIsFound() {
+        // Phase 1 alone (no improvement time) must find a solution in a few thousand states. The old
+        // optimal-first search burned 600k states first, which exceeded the 20 s timeout on phones.
+        val res = PuzzleSolver(improveMs = 0).solve(SampleLevels.level9())
+        assertTrue(res.message, res.solved)
+        assertTrue("explored ${res.statesExplored} states", res.statesExplored < 50_000)
+        assertTrue(replay(SampleLevels.level9(), res.moves).isSolved)
+    }
+
+    @Test
+    fun level9ImprovementShortensTheFirstSolution() {
+        val first = PuzzleSolver(improveMs = 0).solve(SampleLevels.level9())
+        val improved = PuzzleSolver(improveMs = 60_000, improveBudget = 60_000).solve(SampleLevels.level9())
+        assertTrue(improved.solved)
+        assertTrue("${improved.moves.size} vs ${first.moves.size}", improved.moves.size < first.moves.size)
+        assertTrue(replay(SampleLevels.level9(), improved.moves).isSolved)
+    }
+
+    @Test
+    fun smallBoardsAreProvenOptimal() {
+        val board = BoardState(3, 3, listOf(Block(1, BLUE, listOf(Cell(2, 0)))), listOf(Gate(Edge.TOP, 2, 1, BLUE)))
+        val res = solver.solve(board)
+        assertTrue(res.optimal)
+        assertEquals(2, res.moves.size)
+    }
+
+    @Test
+    fun misdetectedArrowIsRejectedImmediately() {
+        // Level 9 with a bogus <-> on the 2x2 blue block (rows 6-7): the only blue gate is RIGHT rows 3-4,
+        // so the block can never leave. This used to search for the full 20 s and report "Timeout".
+        val board = SampleLevels.level9().let { b ->
+            b.copy(blocks = b.blocks.map { if (it.id == 11) it.copy(constraint = AxisConstraint.HORIZONTAL) else it })
+        }
+        assertEquals(listOf(11), board.unexitableBlocks().map { it.id })
+        val res = solver.solve(board)
+        assertFalse(res.solved)
+        assertEquals(0, res.statesExplored)
+        assertTrue(res.message, res.message.contains("#11"))
+    }
+
+    @Test
+    fun canEverExitRespectsAxisSizeAndColor() {
+        val gates = listOf(Gate(Edge.RIGHT, 3, 2, BLUE), Gate(Edge.TOP, 0, 1, RED))
+        fun board(b: Block) = BoardState(6, 6, listOf(b), gates)
+        val free2x2 = Block(1, BLUE, rect(0, 0, 2, 2))
+        assertTrue(board(free2x2).canEverExit(free2x2))
+        val horizWrongRows = free2x2.copy(constraint = AxisConstraint.HORIZONTAL)
+        assertFalse(board(horizWrongRows).canEverExit(horizWrongRows))
+        val horizRightRows = Block(1, BLUE, rect(3, 0, 2, 2), AxisConstraint.HORIZONTAL)
+        assertTrue(board(horizRightRows).canEverExit(horizRightRows))
+        val vertical = Block(1, BLUE, rect(3, 0, 2, 1), AxisConstraint.VERTICAL)
+        assertFalse(board(vertical).canEverExit(vertical)) // no TOP/BOTTOM blue gate
+        val wideRed = Block(1, RED, rect(4, 0, 1, 2))
+        assertFalse(board(wideRed).canEverExit(wideRed))   // 2 wide, red gate is 1 wide
+        val green = Block(1, DARK_GREEN, listOf(Cell(0, 0)))
+        assertFalse(board(green).canEverExit(green))       // no green gate
+    }
+
     // ------------------------------------------------------------------ sameLayoutAs
 
     private val gates = listOf(Gate(Edge.RIGHT, 0, 2, RED))
