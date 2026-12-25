@@ -41,6 +41,7 @@ data class GridSpec(val rows: Int, val cols: Int) {
  *  3. Cells: majority vote of HSV-classified pixels in each cell's central area.
  *  4. Blocks: 4-connected same-color cells (split where a dark seam separates two pieces).
  *     GrayStone → fixed block. White `<->` icons → HORIZONTAL / VERTICAL constraint.
+ *     Smaller shapes of another color drawn inside a block are its inner layer ([Block.inner]).
  *  5. Gates: classify the frame strip next to each border cell; consecutive equal colors form a gate.
  */
 class BoardDetector(
@@ -92,18 +93,30 @@ class BoardDetector(
         val cellH = gridRect.height / rows
         val warnings = mutableListOf<String>()
 
-        // ---- 3. cell colors
+        // ---- 3. + 4. cell colors and blocks. Inner layers are painted over with the color around them
+        // first; candidates that turn out not to match their block's shape are dropped and it is redone.
+        var layers = findLayers(img, gridRect, cellW, cellH, rows, cols)
         var confSum = 0f
-        val colors = List(rows) { r ->
-            List(cols) { c ->
-                val (color, share) = classifyCell(img, gridRect.left + c * cellW, gridRect.top + r * cellH, cellW, cellH)
-                confSum += share
-                color
+        var colors: List<List<BlockColor>>
+        var rawBlocks: List<Block>
+        while (true) {
+            confSum = 0f
+            colors = List(rows) { r ->
+                List(cols) { c ->
+                    val (color, share) = classifyCell(img, layers, gridRect.left + c * cellW, gridRect.top + r * cellH, cellW, cellH)
+                    confSum += share
+                    color
+                }
             }
+            rawBlocks = groupBlocks(img, layers, gridRect, cellW, cellH, colors, rows, cols)
+            val byBlock = rawBlocks.associateWith { b -> layers.items.filter { it.matches(b) } }
+            val valid = byBlock.values.filter { it.size == 1 }.map { it.single() }
+            if (valid.size == layers.items.size) {
+                rawBlocks = byBlock.map { (b, l) -> if (l.isEmpty()) b else b.copy(inner = l.single().color) }
+                break
+            }
+            layers = layers.keeping(valid)
         }
-
-        // ---- 4. blocks
-        val rawBlocks = groupBlocks(img, gridRect, cellW, cellH, colors, rows, cols)
 
         // ---- 5. gates
         val gates = repairShades(detectGates(img, outer, gridRect, cellW, cellH, rows, cols), rawBlocks)
@@ -264,17 +277,130 @@ class BoardDetector(
         return colorDistance(a, b)
     }
 
-    // ------------------------------------------------------------------ 3. cells
+    // ------------------------------------------------------------------ 3. inner layers
+
+    /** An inner-layer candidate: a shape of [color] surrounded by [outer]; bounds in cell units. */
+    private class Layer(
+        val color: BlockColor, val outer: BlockColor,
+        val minR: Float, val maxR: Float, val minC: Float, val maxC: Float,
+    ) {
+        /**
+         * The inner shape is the block's own shape scaled by ~0.6. It is shrunk around one of the block's
+         * cells (the corner of an L, the junction of a T), so it is inside the block but often off-center.
+         */
+        fun matches(b: Block): Boolean {
+            if (b.isFixed || b.color != outer) return false
+            val h = b.maxR - b.minR + 1
+            val w = b.maxC - b.minC + 1
+            return (maxR - minR) / h in LAYER_SCALE && (maxC - minC) / w in LAYER_SCALE &&
+                minR > b.minR - LAYER_SLACK && maxR < b.maxR + 1 + LAYER_SLACK &&
+                minC > b.minC - LAYER_SLACK && maxC < b.maxC + 1 + LAYER_SLACK
+        }
+    }
+
+    /** Inner layers plus a sample map ([LAYER_RES] samples per cell) telling which layer covers a point. */
+    private class Layers(
+        val items: List<Layer>, private val map: IntArray, private val w: Int, private val h: Int,
+        private val grid: BoardRect, private val cellW: Float, private val cellH: Float,
+    ) {
+        fun at(x: Float, y: Float): Layer? {
+            if (items.isEmpty()) return null
+            val i = ((x - grid.left) / cellW * LAYER_RES).toInt()
+            val j = ((y - grid.top) / cellH * LAYER_RES).toInt()
+            if (i !in 0 until w || j !in 0 until h) return null
+            return items.getOrNull(map[j * w + i])
+        }
+
+        fun keeping(valid: List<Layer>): Layers {
+            val newIndex = IntArray(items.size) { valid.indexOf(items[it]) }
+            val newMap = IntArray(map.size) { if (map[it] < 0) -1 else newIndex[map[it]] }
+            return Layers(valid, newMap, w, h, grid, cellW, cellH)
+        }
+    }
+
+    /**
+     * Finds shapes of one block color that are completely surrounded by a single other block color and are
+     * big enough not to be part of a face (nose ≈ 0.02 cell², smallest inner layer ≈ 0.37 cell²).
+     */
+    private fun findLayers(img: PixelImage, grid: BoardRect, cellW: Float, cellH: Float, rows: Int, cols: Int): Layers {
+        val w = cols * LAYER_RES
+        val h = rows * LAYER_RES
+        fun sample(i: Int, j: Int): BlockColor? {
+            val x = grid.left + (i + 0.5f) / LAYER_RES * cellW
+            val y = grid.top + (j + 0.5f) / LAYER_RES * cellH
+            return ColorClassifier.classify(img.get(x.roundToInt(), y.roundToInt()))
+        }
+        val cls = Array(w * h) { sample(it % w, it / w) }
+        val map = IntArray(w * h) { -1 }
+        val items = mutableListOf<Layer>()
+        val comp = IntArray(w * h) { -1 }
+        val queue = IntArray(w * h)
+        var nextComp = 0
+        for (start in cls.indices) {
+            val color = cls[start]
+            if (color == null || !color.isBlockColor || comp[start] >= 0) continue
+            val id = nextComp++
+            var head = 0
+            var tail = 0
+            queue[tail++] = start; comp[start] = id
+            var minX = w; var maxX = 0; var minY = h; var maxY = 0
+            while (head < tail) {
+                val k = queue[head++]
+                val x = k % w
+                val y = k / w
+                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+                for ((dy, dx) in NEIGHBORS) {
+                    val nx = x + dx
+                    val ny = y + dy
+                    if (nx !in 0 until w || ny !in 0 until h) continue
+                    val n = ny * w + nx
+                    if (comp[n] < 0 && cls[n] == color) { comp[n] = id; queue[tail++] = n }
+                }
+            }
+            if (tail < LAYER_MIN_AREA * LAYER_RES * LAYER_RES) continue
+
+            // which colors lie just outside the shape's bounds in each direction?
+            val votes = IntArray(BlockColor.entries.size)
+            var total = 0
+            for (i in 0 until tail) {
+                val x = queue[i] % w
+                val y = queue[i] / w
+                for ((dy, dx) in NEIGHBORS) {
+                    val ax = x + dx
+                    val ay = y + dy
+                    if (ax in 0 until w && ay in 0 until h && comp[ay * w + ax] == id) continue
+                    val nx = x + LAYER_RING * dx
+                    val ny = y + LAYER_RING * dy
+                    val inside = nx in 0 until w && ny in 0 until h
+                    if (inside && comp[ny * w + nx] == id) continue // a hole (face detail)
+                    // perspective pushes border blocks a little outside the uniform grid: read the image there
+                    val c = (if (inside) cls[ny * w + nx] else sample(nx, ny)) ?: continue
+                    votes[c.ordinal]++; total++
+                }
+            }
+            val best = votes.indices.maxBy { votes[it] }
+            val outer = BlockColor.entries[best]
+            if (total == 0 || !outer.isBlockColor || outer == color || votes[best] < LAYER_MIN_ENCLOSED * total) continue
+            for (i in 0 until tail) map[queue[i]] = items.size
+            items += Layer(
+                color, outer,
+                minY.toFloat() / LAYER_RES, (maxY + 1f) / LAYER_RES, minX.toFloat() / LAYER_RES, (maxX + 1f) / LAYER_RES,
+            )
+        }
+        return Layers(items, map, w, h, grid, cellW, cellH)
+    }
+
+    // ------------------------------------------------------------------ 3b. cells
 
     /** Majority color of the cell's central area and the share of votes it received. */
-    private fun classifyCell(img: PixelImage, x0: Float, y0: Float, w: Float, h: Float): Pair<BlockColor, Float> {
+    private fun classifyCell(img: PixelImage, layers: Layers, x0: Float, y0: Float, w: Float, h: Float): Pair<BlockColor, Float> {
         val votes = IntArray(BlockColor.entries.size)
         val n = 11
         var total = 0
         for (i in 0 until n) for (j in 0 until n) {
             val x = x0 + w * (0.18f + 0.64f * i / (n - 1))
             val y = y0 + h * (0.18f + 0.64f * j / (n - 1))
-            val c = ColorClassifier.classify(img.get(x.roundToInt(), y.roundToInt())) ?: continue
+            val c = layers.at(x, y)?.outer ?: ColorClassifier.classify(img.get(x.roundToInt(), y.roundToInt())) ?: continue
             votes[c.ordinal]++
             total++
         }
@@ -286,7 +412,7 @@ class BoardDetector(
     // ------------------------------------------------------------------ 4. blocks
 
     private fun groupBlocks(
-        img: PixelImage, grid: BoardRect, cellW: Float, cellH: Float,
+        img: PixelImage, layers: Layers, grid: BoardRect, cellW: Float, cellH: Float,
         colors: List<List<BlockColor>>, rows: Int, cols: Int,
     ): List<Block> {
         val label = Array(rows) { IntArray(cols) { -1 } }
@@ -306,7 +432,7 @@ class BoardDetector(
                     val nc = cur.c + dc
                     if (nr !in 0 until rows || nc !in 0 until cols) continue
                     if (label[nr][nc] >= 0 || colors[nr][nc] != color) continue
-                    if (color != BlockColor.GRAY_STONE && hasSeam(img, grid, cellW, cellH, cur, Cell(nr, nc))) continue
+                    if (color != BlockColor.GRAY_STONE && hasSeam(img, layers, grid, cellW, cellH, cur, Cell(nr, nc))) continue
                     label[nr][nc] = nextId
                     stack.addLast(Cell(nr, nc))
                 }
@@ -319,8 +445,8 @@ class BoardDetector(
     }
 
     /** True when a dark seam separates two adjacent same-colored cells (= two different blocks). */
-    private fun hasSeam(img: PixelImage, grid: BoardRect, cellW: Float, cellH: Float, a: Cell, b: Cell): Boolean =
-        seamRatio(img, grid, cellW, cellH, a, b) < SEAM_MAX_REL_V
+    private fun hasSeam(img: PixelImage, layers: Layers, grid: BoardRect, cellW: Float, cellH: Float, a: Cell, b: Cell): Boolean =
+        seamRatio(img, layers, grid, cellW, cellH, a, b) < SEAM_MAX_REL_V
 
     /**
      * Brightness of the darkest straight line running along the shared boundary of two adjacent cells,
@@ -329,8 +455,9 @@ class BoardDetector(
      * The board is drawn in perspective, so a real boundary can be ~0.18 cell away from the uniform grid
      * line; a wide band is searched. What tells a (shallow) seam from the faces drawn on the blocks is
      * that it is a line: dark at the SAME offset on nearly every scan line across the boundary.
+     * A seam never crosses an inner layer, so those pixels count as bright.
      */
-    internal fun seamRatio(img: PixelImage, grid: BoardRect, cellW: Float, cellH: Float, a: Cell, b: Cell): Float {
+    private fun seamRatio(img: PixelImage, layers: Layers, grid: BoardRect, cellW: Float, cellH: Float, a: Cell, b: Cell): Float {
         val horizontalNeighbor = a.r == b.r
         // brightness at offset f from the boundary and position t along it (cell units)
         fun v(f: Float, t: Float): Float {
@@ -343,6 +470,7 @@ class BoardDetector(
                 x = grid.left + (a.c + t) * cellW
                 y = grid.top + (max(a.r, b.r) + f) * cellH
             }
+            if (layers.at(x, y) != null) return 1f
             return Hsv.of(img.get(x.roundToInt(), y.roundToInt())).v
         }
         val ts = FloatArray(SEAM_LINES) { 0.2f + 0.6f * it / (SEAM_LINES - 1) }
@@ -358,9 +486,9 @@ class BoardDetector(
         val body = ArrayList<Float>()
         for (t in ts) for (k in 0..6) {
             val f = SEAM_SEARCH + 0.04f * k
-            body += v(f, t)
-            body += v(-f, t)
+            for (value in floatArrayOf(v(f, t), v(-f, t))) if (value < 1f) body += value
         }
+        if (body.isEmpty()) return 1f
         body.sort()
         return seam / max(body[body.size / 2], 0.01f)
     }
@@ -490,7 +618,8 @@ class BoardDetector(
     private fun repairShades(gates: List<Gate>, blocks: List<Block>): List<Gate> {
         var result = gates
         for ((a, b) in SHADES) for ((shade, other) in listOf(a to b, b to a)) {
-            val blocksOnlyShade = blocks.any { it.color == shade } && blocks.none { it.color == other }
+            val blocksOnlyShade = blocks.any { it.color == shade || it.inner == shade } &&
+                blocks.none { it.color == other || it.inner == other }
             if (blocksOnlyShade && result.none { it.color == shade }) {
                 result = result.map { if (it.color == other) it.copy(color = shade) else it }
             }
@@ -559,6 +688,14 @@ class BoardDetector(
 
         /** Correct grids measure ≥ 0.98; level 10 (6x6) read as 7x8 gives 0.87. */
         private const val MIN_SQUARENESS = 0.93f
+
+        // inner layers of two-layer blocks
+        private const val LAYER_RES = 24            // samples per cell
+        private const val LAYER_RING = 3            // samples outside the shape (margin to the block edge ≈ 4.6)
+        private const val LAYER_MIN_AREA = 0.2f     // cell²
+        private const val LAYER_MIN_ENCLOSED = 0.85f
+        private val LAYER_SCALE = 0.48f..0.74f      // measured 0.60-0.62
+        private const val LAYER_SLACK = 0.1f        // cells (perspective shifts blocks a little)
 
         // seam between touching same-colored blocks
         private const val SEAM_LINES = 7

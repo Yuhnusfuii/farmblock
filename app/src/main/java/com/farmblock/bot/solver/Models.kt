@@ -50,6 +50,12 @@ data class Block(
     val cells: List<Cell>,
     val constraint: AxisConstraint = AxisConstraint.FREE,
     val isFixed: Boolean = false,
+    /**
+     * Color of the inner layer of a two-layer block, or null. Such a block first leaves through a gate of
+     * its (outer) [color]; that only strips the outer layer, and a block of the same shape with this color
+     * stays on the board, touching the gate.
+     */
+    val inner: BlockColor? = null,
 ) {
     init {
         require(cells.isNotEmpty()) { "Block $id has no cells" }
@@ -113,13 +119,24 @@ data class BoardState(
     /** Returns the board after applying [move] (no legality check – use [PuzzleSolver.isLegal]). */
     fun apply(move: Move): BoardState {
         val b = block(move.blockId) ?: error("Unknown block ${move.blockId}")
-        return if (move.isExit) copy(blocks = blocks.filter { it.id != b.id })
+        return if (move.exitEdge != null) {
+            if (b.inner == null) copy(blocks = blocks.filter { it.id != b.id })
+            else copy(blocks = blocks.map { if (it.id == b.id) peeled(b, move.exitEdge) else it })
+        }
         else copy(blocks = blocks.map { if (it.id == b.id) it.translated(move.dr, move.dc) else it })
     }
 
+    /** What is left of two-layer block [b] after its outer layer went through a gate on [edge]. */
+    private fun peeled(b: Block, edge: Edge): Block = when (edge) {
+        Edge.TOP -> b.translated(-b.minR, 0)
+        Edge.BOTTOM -> b.translated(rows - 1 - b.maxR, 0)
+        Edge.LEFT -> b.translated(0, -b.minC)
+        Edge.RIGHT -> b.translated(0, cols - 1 - b.maxC)
+    }.copy(color = b.inner ?: b.color, inner = null)
+
     /**
      * True when both boards have the same dimensions and the same multiset of blocks, compared by
-     * (color, constraint, isFixed, cells) and ignoring [Block.id] — the detector renumbers blocks on
+     * (color, inner, constraint, isFixed, cells) and ignoring [Block.id] — the detector renumbers blocks on
      * every capture, so ids are not comparable across screenshots. Gates are ignored (they never move).
      */
     fun sameLayoutAs(other: BoardState): Boolean {
@@ -136,10 +153,12 @@ data class BoardState(
     fun sameCellColorsAs(other: BoardState): Boolean =
         rows == other.rows && cols == other.cols && cellColors() == other.cellColors()
 
-    private fun cellColors(): Map<Cell, BlockColor> = blocks.flatMap { b -> b.cells.map { it to b.color } }.toMap()
+    private fun cellColors(): Map<Cell, Pair<BlockColor, BlockColor?>> =
+        blocks.flatMap { b -> b.cells.map { it to (b.color to b.inner) } }.toMap()
 
     private data class LayoutKey(
         val color: BlockColor,
+        val inner: BlockColor?,
         val constraint: AxisConstraint,
         val isFixed: Boolean,
         val cells: Set<Cell>,
@@ -147,7 +166,7 @@ data class BoardState(
 
     /** Multiset of id-free block descriptors (as counts, so duplicate identical blocks are handled). */
     private fun layoutKeys(): Map<LayoutKey, Int> =
-        blocks.groupingBy { LayoutKey(it.color, it.constraint, it.isFixed, it.cells.toSet()) }.eachCount()
+        blocks.groupingBy { LayoutKey(it.color, it.inner, it.constraint, it.isFixed, it.cells.toSet()) }.eachCount()
 
     /**
      * True if [block] could ever leave through some gate of this board, judged only by its color,
@@ -156,7 +175,10 @@ data class BoardState(
      * A movable block for which this is false makes the level unsolvable – in a real level that means
      * the board was misdetected.
      */
-    fun canEverExit(block: Block): Boolean = gates.any { g ->
+    fun canEverExit(block: Block): Boolean =
+        canExitAs(block) && (block.inner == null || canExitAs(block.copy(color = block.inner)))
+
+    private fun canExitAs(block: Block): Boolean = gates.any { g ->
         if (g.color != block.color || !block.constraint.allows(g.edge.dr, g.edge.dc)) return@any false
         val lo = if (g.edge.isHorizontalEdge) block.minC else block.minR
         val hi = if (g.edge.isHorizontalEdge) block.maxC else block.maxR

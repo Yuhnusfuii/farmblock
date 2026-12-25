@@ -107,6 +107,14 @@ These each fixed a real bug. Do not "simplify" them away.
     (~209 vs ~230), green by brightness because gates and blocks have different hues. Why: on level 14 a dark
     blue block was dragged at the light blue gate. Test: `docs/bug_level14_colors_arrows.jpg`.
 
+11. **Two-layer blocks (`Block.inner`, level 15+): the outer color exits first, then the same shape in the
+    inner color stays on the board and needs its own gate.** Assumed to stay touching the gate's edge
+    (`BoardState.apply`), not yet confirmed in the game; if it stops elsewhere `BotEngine` re-plans, and a
+    stripped layer doesn't count towards `maxReplans`. Exit-first pruning must NOT be applied to stripping a
+    layer (the inner block can get in the way). The inner shape is drawn at ~0.6 scale, often off-center:
+    `BoardDetector.findLayers` paints it over with the outer color before cells are classified.
+    Test: `docs/bug_level15_layered_blocks.jpg`.
+
 ## Release checklist
 
 1. Bump `versionCode` (+1) and `versionName` (`X.Y.Z`) in `app/build.gradle.kts`.

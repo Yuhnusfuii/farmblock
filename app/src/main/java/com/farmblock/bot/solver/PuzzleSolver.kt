@@ -9,6 +9,8 @@ package com.farmblock.bot.solver
  *  - A block exits through a [Gate] when the colors match, the gate's edge direction is allowed by the
  *    block's constraint, every cell of the block lies inside the gate's index range along that edge,
  *    and the straight path from each cell to the edge is free of other blocks.
+ *  - A two-layer block ([Block.inner]) only loses its outer layer when it exits: a block of the same
+ *    shape in the inner color appears, touching the gate's edge, and has to exit through its own gate.
  *  - Goal: every non-fixed block has exited.
  *
  * Search (anytime):
@@ -18,8 +20,10 @@ package com.farmblock.bot.solver
  *    the admissible heuristic h = Σ (1 + 1 if not aligned with a matching gate). All are bounded by the
  *    best solution so far (g + h ≥ best is pruned). On level 9 an 800-wide beam gives ~38-40 moves in
  *    under a second, where re-running weighted A* for 3 s only got to ~39-48.
- *  - Exit-first pruning: if any block can exit, that exit is the only successor. Removing a block
- *    never restricts the others, so completeness and optimality are preserved.
+ *  - Exit-first pruning: if any block can exit for good, that exit is the only successor. Removing a
+ *    block never restricts the others, so completeness and optimality are preserved. This does NOT hold
+ *    for stripping an outer layer (the inner block stays and may be in the way), so that is an ordinary
+ *    successor.
  *  - Canonical state hashing: interchangeable blocks (same color, shape, constraint) are stored in
  *    sorted order, so permutations of identical blocks are the same state.
  *  - Boards with a block that can never reach a matching gate (wrong color/size/axis, usually a
@@ -54,6 +58,7 @@ class PuzzleSolver(
         val occ = ctx.occupancy(pos)
         val out = ArrayList<Move>()
         for (i in ctx.movable) {
+            if (pos[i] < 0) continue
             for (g in ctx.gatesFor[i]) if (ctx.canExit(i, pos[i], g, occ)) out += Move(ctx.blocks[i].id, 0, 0, g.edge)
             ctx.forEachSlide(i, pos[i], occ) { dr, dc -> out += Move(ctx.blocks[i].id, dr, dc) }
         }
@@ -199,7 +204,7 @@ class PuzzleSolver(
 
             fun push(blockIdx: Int, dr: Int, dc: Int, edgeOrd: Int) {
                 val tmp = pos.copyOf()
-                tmp[blockIdx] = if (edgeOrd >= 0) -1 else pos[blockIdx] + dr * ctx.cols + dc
+                ctx.move(tmp, blockIdx, dr, dc, edgeOrd)
                 ctx.canonicalize(tmp)
                 val existing = store.find(tmp)
                 if (existing >= 0 && store.g(existing) <= ng) return
@@ -218,7 +223,7 @@ class PuzzleSolver(
             // exit-first pruning
             var exited = false
             loop@ for (i in ctx.movable) {
-                if (pos[i] < 0) continue
+                if (pos[i] < 0 || ctx.innerOf[i] >= 0) continue
                 for (gate in ctx.gatesFor[i]) {
                     if (ctx.canExit(i, pos[i], gate, occ)) {
                         push(i, 0, 0, gate.edge.ordinal); exited = true; break@loop
@@ -229,6 +234,9 @@ class PuzzleSolver(
 
             for (i in ctx.movable) {
                 if (pos[i] < 0) continue
+                if (ctx.innerOf[i] >= 0) for (gate in ctx.gatesFor[i]) {
+                    if (ctx.canExit(i, pos[i], gate, occ)) push(i, 0, 0, gate.edge.ordinal)
+                }
                 ctx.forEachSlide(i, pos[i], occ) { dr, dc -> push(i, dr, dc, -1) }
             }
         }
@@ -262,7 +270,7 @@ class PuzzleSolver(
 
                 fun push(blockIdx: Int, dr: Int, dc: Int, edgeOrd: Int) {
                     pos.copyInto(tmp)
-                    tmp[blockIdx] = if (edgeOrd >= 0) -1 else pos[blockIdx] + dr * ctx.cols + dc
+                    ctx.move(tmp, blockIdx, dr, dc, edgeOrd)
                     ctx.canonicalize(tmp)
                     if (store.find(tmp) >= 0) return // layers are visited in depth order: never cheaper
                     if (g + ctx.h(tmp, informed = false) >= bound) return
@@ -275,13 +283,17 @@ class PuzzleSolver(
 
                 var exited = false
                 loop@ for (i in ctx.movable) {
-                    if (pos[i] < 0) continue
+                    if (pos[i] < 0 || ctx.innerOf[i] >= 0) continue
                     for (gate in ctx.gatesFor[i]) if (ctx.canExit(i, pos[i], gate, occ)) {
                         push(i, 0, 0, gate.edge.ordinal); exited = true; break@loop
                     }
                 }
                 if (!exited) for (i in ctx.movable) {
-                    if (pos[i] >= 0) ctx.forEachSlide(i, pos[i], occ) { dr, dc -> push(i, dr, dc, -1) }
+                    if (pos[i] < 0) continue
+                    if (ctx.innerOf[i] >= 0) for (gate in ctx.gatesFor[i]) {
+                        if (ctx.canExit(i, pos[i], gate, occ)) push(i, 0, 0, gate.edge.ordinal)
+                    }
+                    ctx.forEachSlide(i, pos[i], occ) { dr, dc -> push(i, dr, dc, -1) }
                 }
                 if (goal >= 0) return SearchOutcome(store.path(goal, ctx), expanded, exhausted = false)
             }
@@ -307,12 +319,24 @@ class PuzzleSolver(
 
     // ---------------------------------------------------------------- static context
 
-    /** Position of a block = linear index (r * cols + c) of its bounding-box anchor (minR, minC); -1 = exited. */
+    /**
+     * Position of a block = linear index (r * cols + c) of its bounding-box anchor (minR, minC); -1 = exited.
+     * The inner layer of a two-layer block is an extra block (same id) whose position is [HIDDEN] until the
+     * outer layer has exited.
+     */
     private class Context(board: BoardState) {
         val rows = board.rows
         val cols = board.cols
-        val blocks = board.blocks
+        private val layered = board.blocks.indices.filter { board.blocks[it].inner != null }
+        val blocks: List<Block> = board.blocks +
+            layered.map { i -> board.blocks[i].let { it.copy(color = it.inner ?: it.color, inner = null) } }
         val n = blocks.size
+
+        /** Index of the block hidden inside block i, or -1. */
+        val innerOf = IntArray(n) { -1 }.also { a -> layered.forEachIndexed { k, i -> a[i] = board.blocks.size + k } }
+        private val isInner = BooleanArray(n) { it >= board.blocks.size }
+        private val spanR = IntArray(n) { blocks[it].maxR - blocks[it].minR }
+        private val spanC = IntArray(n) { blocks[it].maxC - blocks[it].minC }
         val offR: Array<IntArray> = Array(n) { i -> blocks[i].cells.map { it.r - blocks[i].minR }.toIntArray() }
         val offC: Array<IntArray> = Array(n) { i -> blocks[i].cells.map { it.c - blocks[i].minC }.toIntArray() }
         val gatesFor: Array<List<Gate>> = Array(n) { i ->
@@ -328,13 +352,30 @@ class PuzzleSolver(
         init {
             require(rows * cols < 127) { "Board too large for compact encoding (${rows}x$cols)" }
             val map = blocks.indices.groupBy { i ->
-                listOf(blocks[i].color, blocks[i].constraint, blocks[i].isFixed, blocks[i].normalizedShape())
+                listOf(blocks[i].color, blocks[i].constraint, blocks[i].isFixed, blocks[i].normalizedShape(),
+                    // both parts of a two-layer block belong together: never interchangeable
+                    if (isInner[i] || innerOf[i] >= 0) i else -1)
             }
             map.values.forEachIndexed { gi, members -> members.forEach { groupOf[it] = gi } }
             groups = map.values.filter { it.size > 1 }.map { it.toIntArray() }
         }
 
-        fun initialPositions(): IntArray = IntArray(n) { i -> blocks[i].minR * cols + blocks[i].minC }
+        fun initialPositions(): IntArray =
+            IntArray(n) { i -> if (isInner[i]) HIDDEN else blocks[i].minR * cols + blocks[i].minC }
+
+        /** Applies a slide, or an exit when [edgeOrd] >= 0, to [pos]. */
+        fun move(pos: IntArray, i: Int, dr: Int, dc: Int, edgeOrd: Int) {
+            val p = pos[i]
+            if (edgeOrd < 0) { pos[i] = p + dr * cols + dc; return }
+            pos[i] = -1
+            val inner = innerOf[i]
+            if (inner >= 0) pos[inner] = when (Edge.entries[edgeOrd]) {
+                Edge.TOP -> p % cols
+                Edge.BOTTOM -> (rows - 1 - spanR[i]) * cols + p % cols
+                Edge.LEFT -> p - p % cols
+                Edge.RIGHT -> p - p % cols + cols - 1 - spanC[i]
+            }
+        }
 
         fun canonicalize(pos: IntArray) {
             for (grp in groups) {
@@ -346,7 +387,7 @@ class PuzzleSolver(
 
         fun remaining(pos: IntArray): Int {
             var c = 0
-            for (i in movable) if (pos[i] >= 0) c++
+            for (i in movable) if (pos[i] != -1) c++
             return c
         }
 
@@ -369,6 +410,7 @@ class PuzzleSolver(
             val occ = if (informed) occupancy(pos, scratchOcc) else null
             for (i in movable) {
                 val p = pos[i]
+                if (p == HIDDEN) h += if (informed) 2 else 1 // will need its own exit, and usually a slide
                 if (p < 0) continue
                 h += 1
                 if (!aligned(i, p)) h += 1
@@ -462,6 +504,7 @@ class PuzzleSolver(
         }
 
         companion object {
+            const val HIDDEN = -2
             val DIRS = arrayOf(intArrayOf(-1, 0), intArrayOf(1, 0), intArrayOf(0, -1), intArrayOf(0, 1))
         }
     }
@@ -573,10 +616,11 @@ class PuzzleSolver(
                 val phys = (0 until n).first { ctx.groupOf[it] == group && actual[it] == anchor }
                 val id = ctx.blocks[phys].id
                 if (edgeOrd >= 0) {
-                    out += Move(id, 0, 0, Edge.entries[edgeOrd]); actual[phys] = -1
+                    out += Move(id, 0, 0, Edge.entries[edgeOrd])
                 } else {
-                    out += Move(id, dr, dc); actual[phys] = anchor + dr * ctx.cols + dc
+                    out += Move(id, dr, dc)
                 }
+                ctx.move(actual, phys, dr, dc, edgeOrd)
             }
             return out
         }

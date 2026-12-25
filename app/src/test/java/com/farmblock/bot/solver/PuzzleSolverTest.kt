@@ -316,4 +316,71 @@ class PuzzleSolverTest {
         val res = PuzzleSolver(improveMs = 15_000, timeoutMs = 30_000).solve(SampleLevels.level9())
         assertTrue("${res.moves.size} moves", res.solved && res.moves.size <= 42)
     }
+
+    // ---------------------------------------------------------------- two-layer blocks
+
+    @Test
+    fun outerLayerExitsFirstThenInner() {
+        val b = Block(1, RED, listOf(Cell(1, 1)), inner = BLUE)
+        val board = BoardState(3, 4, listOf(b), listOf(Gate(Edge.RIGHT, 1, 1, RED), Gate(Edge.LEFT, 1, 1, BLUE)))
+        // the inner block stays on the board, touching the gate the outer layer left through
+        val peeled = board.apply(Move(1, 0, 0, Edge.RIGHT))
+        assertEquals(listOf(Block(1, BLUE, listOf(Cell(1, 3)))), peeled.blocks)
+        assertFalse("inner color must not exit before the outer layer", solver.isLegal(board, Move(1, 0, 0, Edge.LEFT)))
+        val res = assertSolves(board, 2)
+        assertEquals(listOf(Edge.RIGHT, Edge.LEFT), res.moves.map { it.exitEdge })
+    }
+
+    @Test
+    fun innerLayerWithoutGateIsReported() {
+        val b = Block(1, RED, listOf(Cell(1, 1)), inner = BLUE)
+        val res = solver.solve(BoardState(3, 3, listOf(b), listOf(Gate(Edge.RIGHT, 1, 1, RED))))
+        assertFalse(res.solved)
+        assertTrue(res.message, res.message.startsWith("No gate reachable"))
+    }
+
+    /** Random small boards with layered blocks: same optimum as a plain BFS that uses only the public rules. */
+    @Test
+    fun layeredBoardsMatchBruteForce() {
+        val rnd = java.util.Random(7)
+        val colors = listOf(RED, BLUE, YELLOW)
+        val shapes = listOf(rect(0, 0, 1, 1), rect(0, 0, 1, 2), rect(0, 0, 2, 1))
+        var solvable = 0
+        repeat(150) {
+            val used = HashSet<Cell>()
+            val blocks = ArrayList<Block>()
+            for (id in 1..4) {
+                val shape = shapes[rnd.nextInt(shapes.size)]
+                val dr = rnd.nextInt(3)
+                val dc = rnd.nextInt(3)
+                val cells = shape.map { Cell(it.r + dr, it.c + dc) }
+                if (cells.any { it.r > 2 || it.c > 2 || it in used }) continue
+                used += cells
+                if (id == 4) { blocks += Block(id, GRAY_STONE, cells, isFixed = true); continue }
+                val color = colors[rnd.nextInt(3)]
+                blocks += Block(id, color, cells, inner = if (rnd.nextInt(3) > 0) (colors - color)[rnd.nextInt(2)] else null)
+            }
+            val edges = Edge.entries.shuffled(rnd)
+            val gates = colors.mapIndexed { i, c -> Gate(edges[i], rnd.nextInt(2), 2, c) }
+            val board = BoardState(3, 3, blocks, gates)
+            if (board.isSolved) return@repeat
+
+            var layer = setOf(board)
+            val seen = HashSet(layer)
+            var depth = 0
+            while (layer.isNotEmpty() && layer.none { it.isSolved }) {
+                depth++
+                layer = layer.flatMap { b -> solver.legalMoves(b).map { b.apply(it) } }.filter { seen.add(it) }.toSet()
+            }
+            val res = solver.solve(board)
+            assertEquals(board.toString(), layer.isNotEmpty(), res.solved)
+            if (res.solved) {
+                solvable++
+                assertTrue(replay(board, res.moves).isSolved)
+                assertTrue(res.optimal)
+                assertEquals(board.toString(), depth, res.moves.size)
+            }
+        }
+        assertTrue("only $solvable solvable boards", solvable >= 30)
+    }
 }

@@ -204,6 +204,43 @@ class BoardDetectorTest {
         assertTrue(res.message, res.solved)
     }
 
+    /** Level 15 introduces two-layer blocks: a smaller shape of another color drawn inside a block. */
+    @Test
+    fun readsTwoLayerBlocksOnLevel15() {
+        val img = loadDoc("bug_level15_layered_blocks.jpg")
+        assumeTrue("phone screenshot not found", img != null)
+        val got = BoardDetector().detect(img!!, GridSpec.AUTO)!!.boardState
+        assertEquals("g..CCC\ng.YYCB\nggP..B\nC.PVYY\nC.VVVY\nBYY.gg\nBBP.Bg\nB.PBBg", got.toAscii())
+        val layers = got.blocks.filter { it.inner != null }.associate { it.cells.first() to (it.color to it.inner) }
+        assertEquals(
+            mapOf(
+                Cell(0, 0) to (BlockColor.LIGHT_GREEN to BlockColor.BLUE),
+                Cell(0, 3) to (BlockColor.CYAN to BlockColor.PURPLE),
+                Cell(2, 2) to (BlockColor.PINK to BlockColor.RED),
+                Cell(3, 3) to (BlockColor.PURPLE to BlockColor.PINK),
+                Cell(3, 4) to (BlockColor.YELLOW to BlockColor.PINK),
+                Cell(5, 0) to (BlockColor.BLUE to BlockColor.PURPLE),
+                Cell(5, 4) to (BlockColor.LIGHT_GREEN to BlockColor.YELLOW),
+            ),
+            layers,
+        )
+        assertEquals(13, got.blocks.size)
+        val res = PuzzleSolver().solve(got)
+        assertTrue(res.message, res.solved)
+    }
+
+    @Test
+    fun levelsWithoutLayersHaveNone() {
+        for (name in listOf(
+            "bug_level14_colors_arrows", "bug_level13_touching_blocks", "bug_level10_colors",
+            "bug_level9_timeout_after_2_steps", "reference_level9",
+        )) {
+            val img = loadDoc("$name.jpg") ?: continue
+            val got = BoardDetector().detect(img, GridSpec.AUTO)!!.boardState
+            assertTrue(name, got.blocks.none { it.inner != null })
+        }
+    }
+
     /** Auto grid size must survive a nearly empty board (Step/Auto pressed late in a level). */
     @Test
     fun autoGridWorksWithOneBlockLeft() {

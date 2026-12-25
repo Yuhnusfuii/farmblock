@@ -310,7 +310,9 @@ class BotEngine(
                     done++ // the board did change, so something was moved
                     val now = r.detected
                     if (now.boardState.isSolved) { ui.board(now, now.boardState, null); ui.status("🎉 Done ($done moves)"); return }
-                    if (++replans > maxReplans) { ui.status("⚠ Stopped after $maxReplans re-plans"); return }
+                    // A stripped outer layer is progress even if the inner block ended up somewhere else
+                    val layerStripped = now.boardState.blocks.count { it.inner != null } < state.blocks.count { it.inner != null }
+                    if (!layerStripped && ++replans > maxReplans) { ui.status("⚠ Stopped after $maxReplans re-plans"); return }
                     Log.i(TAG, "unexpected board after $move, re-planning:\n${now.boardState.toAscii()}")
                     ui.status("🔁 Board differs from plan — re-solving…")
                     plan = solve(now)

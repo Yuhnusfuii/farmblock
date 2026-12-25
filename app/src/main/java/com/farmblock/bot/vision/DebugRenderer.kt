@@ -56,6 +56,15 @@ object DebugRenderer {
                 canvas.drawRect(l + 2, t + 2, l + cw - 2, t + ch - 2, fill)
                 canvas.drawRect(l + 2, t + 2, l + cw - 2, t + ch - 2, border)
             }
+            // inner layer: a small square in its color on every cell
+            if (b.inner != null) {
+                fill.color = (b.inner.argb and 0x00FFFFFF) or 0xCC000000.toInt()
+                for (cell in b.cells) {
+                    val l = g.left + (cell.c + 0.3f) * cw
+                    val t = g.top + (cell.r + 0.3f) * ch
+                    canvas.drawRect(l, t, l + 0.4f * cw, t + 0.4f * ch, fill)
+                }
+            }
             val cx = g.left + b.centerC.toFloat() * cw
             val cy = g.top + b.centerR.toFloat() * ch
             val label = when {
