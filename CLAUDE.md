@@ -85,11 +85,11 @@ These each fixed a real bug. Do not "simplify" them away.
    Boards where a block can never reach a matching gate (`BoardState.unexitableBlocks()`) are rejected
    instantly instead of searched until the timeout.
 
-7. **Arrow (`<->`) detection is relative to the block's body color + shape-checked.** Icon pixels =
-   saturation well below the body's (`ARROW_REL_S`) and not darker; the cluster must be centered,
-   elongated and filled like an arrow. Why: the cyan arrow is tinted (S≈0.47) on real phones and was
-   missed by a fixed white threshold, while a plain 2x2 block got a bogus `<->` → unsolvable → timeout.
-   `BoardDetector.repairConstraints` drops an arrow that would make a block unable to ever exit.
+7. **Arrow (`<->`) detection is relative to the block's body color, searches the WHOLE block and matches the
+   arrow's silhouette (`arrowMatch`).** Icon pixels = saturation well below the body's (`ARROW_REL_S`) and
+   not darker. Why: the cyan arrow is tinted (S≈0.47) and was missed by a fixed white threshold; on level 14
+   the arrows are not at the block centroid; the animals' white eyes have a similar size, only the shape
+   differs. `BoardDetector.repairConstraints` drops an arrow that would make a block unable to ever exit.
 
 8. **`BoardDetector.hasSeam` looks for a shallow but STRAIGHT dark line in a wide band (±0.26 cell) around
    the grid line.** It must be dark at the same offset on nearly every scan line. Why: seams between touching
@@ -102,6 +102,10 @@ These each fixed a real bug. Do not "simplify" them away.
    to auto when it doesn't fit). During a level `BotEngine` pins the size with `detectExact`. Why: levels have
    different sizes; a `7x8` left over from level 9 made level 10 (6x6) fail with "No gate reachable".
    Test: `docs/bug_level10_colors.jpg`.
+
+10. **Light and dark blue / green are different colors** (`LIGHT_BLUE`, `LIGHT_GREEN`): blue splits by hue
+    (~209 vs ~230), green by brightness because gates and blocks have different hues. Why: on level 14 a dark
+    blue block was dragged at the light blue gate. Test: `docs/bug_level14_colors_arrows.jpg`.
 
 ## Release checklist
 

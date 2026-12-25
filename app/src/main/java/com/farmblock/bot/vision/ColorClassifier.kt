@@ -23,8 +23,10 @@ object ColorClassifier {
             h < 34f -> if (v >= 0.76f && s >= 0.55f) BlockColor.ORANGE else BlockColor.EMPTY_BROWN
             h < 70f -> if (v >= 0.6f && s >= 0.45f) BlockColor.YELLOW else null
             h < 100f -> null                                // grass
-            h < 152f -> BlockColor.DARK_GREEN
+            // measured V: dark blocks 0.42 / gates 0.56, light blocks 0.76 / gates 0.73-0.85
+            h < 152f -> if (v < 0.65f) BlockColor.DARK_GREEN else BlockColor.LIGHT_GREEN
             h < 195f -> BlockColor.CYAN
+            h < 220f -> BlockColor.LIGHT_BLUE               // ~209; dark blue is ~230-236
             h < 255f -> BlockColor.BLUE
             h < 285f -> BlockColor.PURPLE
             else -> BlockColor.PINK

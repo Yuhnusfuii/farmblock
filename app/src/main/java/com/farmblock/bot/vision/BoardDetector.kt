@@ -106,7 +106,7 @@ class BoardDetector(
         val rawBlocks = groupBlocks(img, gridRect, cellW, cellH, colors, rows, cols)
 
         // ---- 5. gates
-        val gates = detectGates(img, outer, gridRect, cellW, cellH, rows, cols)
+        val gates = repairShades(detectGates(img, outer, gridRect, cellW, cellH, rows, cols), rawBlocks)
         val blocks = repairConstraints(rawBlocks, gates, rows, cols, warnings)
 
         // ---- confidence
@@ -173,7 +173,8 @@ class BoardDetector(
         var bestLen = 0
         var start = -1
         var lastTrue = -100
-        val tolerance = max(2, h / 300)
+        // the shadow at the foot of the frame can look like grass for ~10 rows (level 14)
+        val tolerance = max(2, h / 80)
         for (y in y0 until y1) {
             if (boardRow[y]) {
                 if (start < 0 || y - lastTrue > tolerance) start = y
@@ -365,23 +366,17 @@ class BoardDetector(
     }
 
     /**
-     * Looks for the pale `<->` (or vertical) arrow icon at the block centroid.
+     * Looks for the pale `<->` (or vertical) arrow icon anywhere on the block (it is usually on one of the
+     * cells, not at the centroid).
      *
      * Icon pixels are judged *relative to the block's own body color*: much less saturated than the body
      * and not darker. A fixed "white" threshold missed the cyan-tinted arrow on real phones (S≈0.47).
-     * The pixel cluster must then look like an arrow: centered on the block, elongated, a plausible size
-     * and reasonably filled — this rejects faces/whiskers, highlights and stray light pixels.
+     * The faces have white eyes of a similar size, so each connected pixel cluster is compared with the
+     * arrow's silhouette ([arrowMatch]).
      */
     private fun detectArrow(
         img: PixelImage, grid: BoardRect, cellW: Float, cellH: Float, cells: List<Cell>, color: BlockColor,
     ): AxisConstraint {
-        val cellSet = cells.toHashSet()
-        fun inBlock(x: Float, y: Float): Boolean {
-            val fx = (x - grid.left) / cellW
-            val fy = (y - grid.top) / cellH
-            return fx >= 0 && fy >= 0 && Cell(fy.toInt(), fx.toInt()) in cellSet
-        }
-
         // ---- body color (median S and V of pixels classified as the block color)
         val sat = ArrayList<Float>()
         val vals = ArrayList<Float>()
@@ -393,54 +388,80 @@ class BoardDetector(
         }
         if (sat.size < 8) return AxisConstraint.FREE
         sat.sort(); vals.sort()
-        val bodyS = sat[sat.size / 2]
-        val bodyV = vals[vals.size / 2]
-        val maxIconS = min(ARROW_MAX_S, bodyS * ARROW_REL_S)
-        val minIconV = max(ARROW_MIN_V, bodyV * 0.92f)
+        val maxIconS = min(ARROW_MAX_S, sat[sat.size / 2] * ARROW_REL_S)
+        val minIconV = max(ARROW_MIN_V, vals[vals.size / 2] * 0.92f)
 
-        // ---- icon pixels in a window around the centroid
-        val cx = grid.left + (cells.sumOf { it.c + 0.5 } / cells.size).toFloat() * cellW
-        val cy = grid.top + (cells.sumOf { it.r + 0.5 } / cells.size).toFloat() * cellH
-        val hw = ARROW_WINDOW * cellW
-        val hh = ARROW_WINDOW * cellH
-        val step = max(1f, cellW / 40f)
-        var minX = Float.MAX_VALUE
-        var maxX = -Float.MAX_VALUE
-        var minY = Float.MAX_VALUE
-        var maxY = -Float.MAX_VALUE
-        var count = 0
-        var sumX = 0f
-        var sumY = 0f
-        var y = cy - hh
-        while (y <= cy + hh) {
-            var x = cx - hw
-            while (x <= cx + hw) {
-                if (inBlock(x, y)) {
-                    val hsv = Hsv.of(img.get(x.roundToInt(), y.roundToInt()))
-                    if (hsv.s <= maxIconS && hsv.v >= minIconV) {
-                        count++; sumX += x; sumY += y
-                        minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
-                    }
+        // ---- icon pixels over the whole block
+        val cellSet = cells.toHashSet()
+        val c0 = cells.minOf { it.c }
+        val r0 = cells.minOf { it.r }
+        val step = max(1f, cellW / 50f)
+        val w = ((cells.maxOf { it.c } - c0 + 1) * cellW / step).toInt()
+        val h = ((cells.maxOf { it.r } - r0 + 1) * cellH / step).toInt()
+        val icon = BooleanArray(w * h) { k ->
+            val dx = (k % w) * step
+            val dy = (k / w) * step
+            if (Cell(r0 + (dy / cellH).toInt(), c0 + (dx / cellW).toInt()) !in cellSet) return@BooleanArray false
+            val hsv = Hsv.of(img.get((grid.left + c0 * cellW + dx).roundToInt(), (grid.top + r0 * cellH + dy).roundToInt()))
+            hsv.s <= maxIconS && hsv.v >= minIconV
+        }
+
+        // ---- connected clusters (8-neighborhood) → best silhouette match
+        var best = ARROW_MIN_MATCH
+        var result = AxisConstraint.FREE
+        val queue = IntArray(w * h)
+        val seen = BooleanArray(w * h)
+        for (start in icon.indices) {
+            if (!icon[start] || seen[start]) continue
+            var head = 0
+            var tail = 0
+            queue[tail++] = start; seen[start] = true
+            var minX = w; var maxX = 0; var minY = h; var maxY = 0
+            while (head < tail) {
+                val k = queue[head++]
+                val x = k % w
+                val y = k / w
+                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+                for (ny in max(0, y - 1)..min(h - 1, y + 1)) for (nx in max(0, x - 1)..min(w - 1, x + 1)) {
+                    val n = ny * w + nx
+                    if (icon[n] && !seen[n]) { seen[n] = true; queue[tail++] = n }
                 }
-                x += step
             }
-            y += step
+            val bw = maxX - minX + 1
+            val bh = maxY - minY + 1
+            val long = max(bw * step / cellW, bh * step / cellH)
+            val short = min(bw * step / cellW, bh * step / cellH)
+            if (long !in ARROW_LEN || short !in ARROW_THICK || long < short * ARROW_MIN_ASPECT) continue
+            val pixels = HashSet<Int>(tail * 2)
+            for (i in 0 until tail) pixels += queue[i]
+            val horizontal = bw >= bh
+            val match = arrowMatch(bw, bh, horizontal) { x, y -> (minY + y) * w + minX + x in pixels }
+            if (match > best) {
+                best = match
+                result = if (horizontal) AxisConstraint.HORIZONTAL else AxisConstraint.VERTICAL
+            }
         }
-        if (count < 6) return AxisConstraint.FREE
+        return result
+    }
 
-        // ---- shape checks (in cell units)
-        val bw = (maxX - minX + step) / cellW
-        val bh = (maxY - minY + step) / cellH
-        val offX = abs(sumX / count - cx) / cellW
-        val offY = abs(sumY / count - cy) / cellH
-        val fill = count * step * step / ((maxX - minX + step) * (maxY - minY + step))
-        if (offX > ARROW_MAX_OFFSET || offY > ARROW_MAX_OFFSET || fill < ARROW_MIN_FILL) return AxisConstraint.FREE
-        val long = max(bw, bh)
-        val short = min(bw, bh)
-        if (long < ARROW_MIN_LEN || long > ARROW_MAX_LEN || short > ARROW_MAX_THICK || long < short * ARROW_MIN_ASPECT) {
-            return AxisConstraint.FREE
+    /** Overlap (intersection / union) of a pixel cluster with the ideal `<->` silhouette stretched over its box. */
+    private fun arrowMatch(bw: Int, bh: Int, horizontal: Boolean, isSet: (Int, Int) -> Boolean): Float {
+        var both = 0
+        var any = 0
+        for (y in 0 until bh) for (x in 0 until bw) {
+            val fx = (x + 0.5f) / bw
+            val fy = (y + 0.5f) / bh
+            val along = if (horizontal) fx else fy
+            val across = abs((if (horizontal) fy else fx) - 0.5f)
+            val fromTip = min(along, 1f - along)
+            // triangular heads (widest at 0.28 of the length) joined by a thin shaft
+            val half = if (fromTip < 0.28f) 0.10f + 0.40f * fromTip / 0.28f else 0.12f
+            val ideal = across <= half
+            val set = isSet(x, y)
+            if (ideal && set) both++
+            if (ideal || set) any++
         }
-        return if (bw >= bh) AxisConstraint.HORIZONTAL else AxisConstraint.VERTICAL
+        return both.toFloat() / max(any, 1)
     }
 
     /**
@@ -461,6 +482,21 @@ class BoardDetector(
     }
 
     // ------------------------------------------------------------------ 5. gates
+
+    /**
+     * Light/dark shades of green and blue are close, and gates are lit differently from blocks. When all
+     * blocks have one shade and all gates the other, they are the same color in the game: use the blocks'.
+     */
+    private fun repairShades(gates: List<Gate>, blocks: List<Block>): List<Gate> {
+        var result = gates
+        for ((a, b) in SHADES) for ((shade, other) in listOf(a to b, b to a)) {
+            val blocksOnlyShade = blocks.any { it.color == shade } && blocks.none { it.color == other }
+            if (blocksOnlyShade && result.none { it.color == shade }) {
+                result = result.map { if (it.color == other) it.copy(color = shade) else it }
+            }
+        }
+        return result
+    }
 
     private fun detectGates(
         img: PixelImage, outer: BoardRect, grid: BoardRect, cellW: Float, cellH: Float, rows: Int, cols: Int,
@@ -534,13 +570,14 @@ class BoardDetector(
         private const val ARROW_MAX_S = 0.58f       // icon saturation never above this…
         private const val ARROW_REL_S = 0.62f       // …and well below the block body's saturation
         private const val ARROW_MIN_V = 0.78f
-        private const val ARROW_WINDOW = 0.42f      // half-size of the search window around the centroid
-        private const val ARROW_MAX_OFFSET = 0.18f  // icon cluster center must sit on the block centroid
-        private const val ARROW_MIN_FILL = 0.25f
-        private const val ARROW_MIN_LEN = 0.22f
-        private const val ARROW_MAX_LEN = 0.9f
-        private const val ARROW_MAX_THICK = 0.45f
-        private const val ARROW_MIN_ASPECT = 1.6f
+        private val ARROW_LEN = 0.3f..0.65f         // measured 0.47 x 0.24
+        private val ARROW_THICK = 0.12f..0.36f
+        private const val ARROW_MIN_ASPECT = 1.4f
+        private const val ARROW_MIN_MATCH = 0.66f   // silhouette overlap: arrows ≥ 0.77, eyes ≤ 0.55
+        private val SHADES = listOf(
+            BlockColor.DARK_GREEN to BlockColor.LIGHT_GREEN,
+            BlockColor.BLUE to BlockColor.LIGHT_BLUE,
+        )
         private val NEIGHBORS = listOf(-1 to 0, 1 to 0, 0 to -1, 0 to 1)
 
         fun colorDistance(a: Int, b: Int): Float {

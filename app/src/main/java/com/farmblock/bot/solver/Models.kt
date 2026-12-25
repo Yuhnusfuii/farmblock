@@ -4,7 +4,9 @@ package com.farmblock.bot.solver
 enum class BlockColor(val label: String, val argb: Int) {
     RED("Red", 0xFFD32F2F.toInt()),
     BLUE("Blue", 0xFF2F4FD8.toInt()),
+    LIGHT_BLUE("LightBlue", 0xFF40A0FF.toInt()),
     DARK_GREEN("DarkGreen", 0xFF1B7A1F.toInt()),
+    LIGHT_GREEN("LightGreen", 0xFF37C616.toInt()),
     CYAN("Cyan", 0xFF19E4B7.toInt()),
     YELLOW("Yellow", 0xFFF5C518.toInt()),
     ORANGE("Orange", 0xFFFF8B2E.toInt()),
@@ -193,7 +195,11 @@ data class BoardState(
         for (b in blocks) {
             val ch = when {
                 b.isFixed -> '#'
-                else -> b.color.label.first().let { if (b.color == BlockColor.DARK_GREEN) 'G' else it }
+                b.color == BlockColor.DARK_GREEN -> 'G'
+                b.color == BlockColor.LIGHT_GREEN -> 'g'
+                b.color == BlockColor.LIGHT_BLUE -> 'b'
+                b.color == BlockColor.PURPLE -> 'V' // violet; P is pink
+                else -> b.color.label.first()
             }
             for (cell in b.cells) if (inBounds(cell)) grid[cell.r][cell.c] = ch
         }
