@@ -83,10 +83,35 @@ data class Block(
     }
 }
 
-/** A colored exit on [edge] covering indices `[startIdx, startIdx + length)` along that edge. */
-data class Gate(val edge: Edge, val startIdx: Int, val length: Int, val color: BlockColor) {
+/**
+ * A colored exit covering indices `[startIdx, startIdx + length)` along an edge that faces [edge].
+ *
+ * Gates usually sit on the border of the bounding grid ([line] = [BORDER]). On boards with notches they can
+ * also sit on an inner edge (level 23): then [line] is the row (TOP/BOTTOM) or column (LEFT/RIGHT) of the
+ * board cells right in front of the gate.
+ */
+data class Gate(val edge: Edge, val startIdx: Int, val length: Int, val color: BlockColor, val line: Int = BORDER) {
     val endExclusive: Int get() = startIdx + length
     fun covers(idx: Int): Boolean = idx >= startIdx && idx < endExclusive
+
+    /** Row or column of the last board cells in front of the gate. */
+    fun lastLine(rows: Int, cols: Int): Int = if (line != BORDER) line else when (edge) {
+        Edge.TOP, Edge.LEFT -> 0
+        Edge.BOTTOM -> rows - 1
+        Edge.RIGHT -> cols - 1
+    }
+
+    /** True for cells on the board's side of the gate, i.e. not beyond it. */
+    fun isInside(r: Int, c: Int, rows: Int, cols: Int): Boolean = when (edge) {
+        Edge.TOP -> r >= lastLine(rows, cols)
+        Edge.BOTTOM -> r <= lastLine(rows, cols)
+        Edge.LEFT -> c >= lastLine(rows, cols)
+        Edge.RIGHT -> c <= lastLine(rows, cols)
+    }
+
+    companion object {
+        const val BORDER = -1
+    }
 }
 
 /**
@@ -130,12 +155,27 @@ data class BoardState(
     }
 
     /** What is left of two-layer block [b] after its outer layer went through a gate on [edge]. */
-    private fun peeled(b: Block, edge: Edge): Block = when (edge) {
-        Edge.TOP -> b.translated(-b.minR, 0)
-        Edge.BOTTOM -> b.translated(rows - 1 - b.maxR, 0)
-        Edge.LEFT -> b.translated(0, -b.minC)
-        Edge.RIGHT -> b.translated(0, cols - 1 - b.maxC)
-    }.copy(color = b.inner ?: b.color, inner = null)
+    private fun peeled(b: Block, edge: Edge): Block {
+        val line = exitLine(b, edge)
+        return when (edge) {
+            Edge.TOP -> b.translated(line - b.minR, 0)
+            Edge.BOTTOM -> b.translated(line - b.maxR, 0)
+            Edge.LEFT -> b.translated(0, line - b.minC)
+            Edge.RIGHT -> b.translated(0, line - b.maxC)
+        }.copy(color = b.inner ?: b.color, inner = null)
+    }
+
+    /**
+     * Row or column at which [block] touches the gate it uses when it exits towards [edge]: the nearest
+     * matching gate in front of it (anything farther away is behind the wall at that gate).
+     */
+    fun exitLine(block: Block, edge: Edge): Int {
+        val gate = gates.filter { g ->
+            g.edge == edge && g.color == block.color &&
+                block.cells.all { g.covers(if (edge.isHorizontalEdge) it.c else it.r) && g.isInside(it.r, it.c, rows, cols) }
+        }.minByOrNull { if (edge == Edge.TOP || edge == Edge.LEFT) -it.lastLine(rows, cols) else it.lastLine(rows, cols) }
+        return (gate ?: Gate(edge, 0, 1, block.color)).lastLine(rows, cols)
+    }
 
     /**
      * True when both boards have the same dimensions and the same multiset of blocks, compared by
@@ -172,23 +212,17 @@ data class BoardState(
         blocks.groupingBy { LayoutKey(it.color, it.inner, it.constraint, it.isFixed, it.cells.toSet()) }.eachCount()
 
     /**
-     * True if [block] could ever leave through some gate of this board, judged only by its color,
-     * shape and [AxisConstraint] (other blocks are ignored). A `<->` block keeps its rows forever, so
-     * it can only use a LEFT/RIGHT gate that already spans those rows; a free block only needs to fit.
+     * True if [block] could ever leave through some gate of this board, judged by its color, shape,
+     * [AxisConstraint] and the cells that never become free (walls, stones); movable blocks are ignored.
      * A movable block for which this is false makes the level unsolvable – in a real level that means
      * the board was misdetected.
      */
     fun canEverExit(block: Block): Boolean =
         canExitAs(block) && (block.inner == null || canExitAs(block.copy(color = block.inner)))
 
-    private fun canExitAs(block: Block): Boolean = gates.any { g ->
-        if (g.color != block.color || !block.constraint.allows(g.edge.dr, g.edge.dc)) return@any false
-        val lo = if (g.edge.isHorizontalEdge) block.minC else block.minR
-        val hi = if (g.edge.isHorizontalEdge) block.maxC else block.maxR
-        if (hi - lo + 1 > g.length) return@any false
-        // sliding along the edge (columns for TOP/BOTTOM, rows for LEFT/RIGHT) needs the perpendicular axis
-        val canShiftAlongEdge = if (g.edge.isHorizontalEdge) block.constraint.allows(0, 1) else block.constraint.allows(1, 0)
-        canShiftAlongEdge || (g.covers(lo) && g.covers(hi))
+    private fun canExitAs(block: Block): Boolean {
+        val fixed = blocks.filter { it.isFixed && it.id != block.id }.flatMapTo(HashSet()) { it.cells }
+        return exitDistances(rows, cols, block, gates, fixed)[block.minR * cols + block.minC] != UNREACHABLE
     }
 
     /** Movable blocks that can never exit (see [canEverExit]). */
@@ -210,6 +244,7 @@ data class BoardState(
         for (g in gates) {
             val max = if (g.edge.isHorizontalEdge) cols else rows
             if (g.startIdx < 0 || g.length <= 0 || g.endExclusive > max) problems += "Gate $g out of range"
+            if (g.line != Gate.BORDER && g.line !in 0 until (if (g.edge.isHorizontalEdge) rows else cols)) problems += "Gate $g out of range"
         }
         return problems
     }

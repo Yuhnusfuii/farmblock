@@ -82,11 +82,14 @@ object DebugRenderer {
         for (gate in state.gates) {
             gatePaint.color = gate.color.argb
             val inset = 0.18f
+            val line = gate.lastLine(state.rows, state.cols)
+            val from = gate.startIdx
+            val to = gate.endExclusive
             val (x1, y1, x2, y2) = when (gate.edge) {
-                Edge.TOP -> listOf(g.left + gate.startIdx * cw, g.top - inset * ch, g.left + gate.endExclusive * cw, g.top - inset * ch)
-                Edge.BOTTOM -> listOf(g.left + gate.startIdx * cw, g.bottom + inset * ch, g.left + gate.endExclusive * cw, g.bottom + inset * ch)
-                Edge.LEFT -> listOf(g.left - inset * cw, g.top + gate.startIdx * ch, g.left - inset * cw, g.top + gate.endExclusive * ch)
-                Edge.RIGHT -> listOf(g.right + inset * cw, g.top + gate.startIdx * ch, g.right + inset * cw, g.top + gate.endExclusive * ch)
+                Edge.TOP -> listOf(g.left + from * cw, g.top + (line - inset) * ch, g.left + to * cw, g.top + (line - inset) * ch)
+                Edge.BOTTOM -> listOf(g.left + from * cw, g.top + (line + 1 + inset) * ch, g.left + to * cw, g.top + (line + 1 + inset) * ch)
+                Edge.LEFT -> listOf(g.left + (line - inset) * cw, g.top + from * ch, g.left + (line - inset) * cw, g.top + to * ch)
+                Edge.RIGHT -> listOf(g.left + (line + 1 + inset) * cw, g.top + from * ch, g.left + (line + 1 + inset) * cw, g.top + to * ch)
             }
             canvas.drawLine(x1 + 4, y1 + 4, x2 - 4, y2 - 4, gateEdge)
             canvas.drawLine(x1 + 4, y1 + 4, x2 - 4, y2 - 4, gatePaint)

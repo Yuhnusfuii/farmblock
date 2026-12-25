@@ -124,8 +124,20 @@ These each fixed a real bug. Do not "simplify" them away.
     margins, not just pass/fail (`gatesSurviveSmallBoardRectErrors`).
 
 13. **Boards can have notches: grid cells showing grass/frame are `BlockColor.WALL`, a fixed block** (level 20).
-    Read as empty floor, the bot dragged a block into the frame ("didn't move after 3 tries"). Gates on the
-    inner edges of a notch are not supported yet (none seen). Test: `docs/bug_level20_notched_board.jpg`.
+    Read as empty floor, the bot dragged a block into the frame ("didn't move after 3 tries"). Decided by the
+    share of grass + frame wood (`offBoardShare`), NOT by majority color: a cell outside can contain a gate.
+    Test: `docs/bug_level20_notched_board.jpg`.
+
+14. **Boards can have any outline and gates on inner edges** (level 23, a diamond). `Gate.line` is the row/column
+    in front of the gate (`Gate.BORDER` = edge of the bounding grid); a block only exits when it is on the
+    board's side of that line, and an inner layer stays there. Never assume a gate is at the grid border: use
+    `Gate.lastLine` / `BoardState.exitLine`. `findBoardRect` uses the outline of the connected board-colored
+    area when the "long run per row" rule disagrees with it. Inner gates are sampled 0.19-0.33 cell beyond the
+    edge, because blocks stick out up to ~0.17 cell (level 20 got a fake gate). `exitDistances` (slides to a gate
+    around walls and stones) is both the solver's heuristic and the "can never exit" check.
+    Tests: `docs/bug_level23_diamond_board.jpg`, `BoardShapesTest` (mirrored screenshots and drawn boards with
+    holes, U/L/plus shapes, stairs), `irregularBoardsMatchBruteForce`. Not supported: a fence between two
+    adjacent board cells without a missing cell in between (none seen).
 
 ## Release checklist
 

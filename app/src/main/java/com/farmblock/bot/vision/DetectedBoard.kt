@@ -49,14 +49,15 @@ data class DetectedBoard(
         return cellCenterX(cell.c + 0.5) to cellCenterY(cell.r + 0.5)
     }
 
-    /** Screen point just beyond the given edge, aligned with the block's grab point, for exit drags. */
+    /** Screen point just beyond the gate the block uses on [edge], aligned with its grab point, for exit drags. */
     fun exitPoint(block: Block, edge: Edge, overshootCells: Float = 1.5f): Pair<Float, Float> {
         val (x, y) = grabPoint(block)
+        val line = boardState.exitLine(block, edge)
         return when (edge) {
-            Edge.TOP -> x to gridRect.top - overshootCells * cellHeight
-            Edge.BOTTOM -> x to gridRect.bottom + overshootCells * cellHeight
-            Edge.LEFT -> gridRect.left - overshootCells * cellWidth to y
-            Edge.RIGHT -> gridRect.right + overshootCells * cellWidth to y
+            Edge.TOP -> x to gridRect.top + line * cellHeight - overshootCells * cellHeight
+            Edge.BOTTOM -> x to gridRect.top + (line + 1) * cellHeight + overshootCells * cellHeight
+            Edge.LEFT -> gridRect.left + line * cellWidth - overshootCells * cellWidth to y
+            Edge.RIGHT -> gridRect.left + (line + 1) * cellWidth + overshootCells * cellWidth to y
         }
     }
 }

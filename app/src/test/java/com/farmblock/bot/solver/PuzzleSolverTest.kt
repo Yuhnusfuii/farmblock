@@ -383,4 +383,119 @@ class PuzzleSolverTest {
         }
         assertTrue("only $solvable solvable boards", solvable >= 30)
     }
+
+    // ---------------------------------------------------------------- notches, holes and inner gates
+
+    /** Two rooms: the gate in the notch is only usable from the row right below it. */
+    @Test
+    fun gateOnInnerEdge() {
+        val wall = Block(9, WALL, listOf(Cell(0, 0), Cell(0, 1)), isFixed = true)
+        val gate = Gate(Edge.TOP, 0, 2, RED, line = 1)
+        val board = BoardState(4, 3, listOf(Block(1, RED, rect(3, 1, 1, 2), inner = BLUE), wall), listOf(gate, Gate(Edge.TOP, 2, 1, BLUE)))
+        assertFalse(solver.isLegal(board, Move(1, 0, 0, Edge.TOP)))
+        assertTrue("inner layer is too wide for its gate", board.unexitableBlocks().size == 1)
+
+        val ok = board.copy(gates = listOf(gate, Gate(Edge.BOTTOM, 1, 2, BLUE)))
+        val res = assertSolves(ok, 4) // LEFT, EXIT TOP, RIGHT, EXIT BOTTOM
+        val peeled = ok.apply(res.moves[0]).apply(res.moves[1]).block(1)!!
+        assertEquals("the inner layer touches the inner gate, not the border", rect(1, 0, 1, 2).toSet(), peeled.cells.toSet())
+    }
+
+    @Test
+    fun blockBehindWallIsReportedImmediately() {
+        val wall = Block(9, WALL, rect(0, 1, 3, 1), isFixed = true)
+        val res = solver.solve(BoardState(3, 3, listOf(Block(1, RED, listOf(Cell(1, 0))), wall), listOf(Gate(Edge.RIGHT, 0, 3, RED))))
+        assertTrue(res.message, res.message.startsWith("No gate reachable"))
+    }
+
+    /** The largest boards the detector can report must fit the solver's compact state encoding. */
+    @Test
+    fun largestBoardIsSupported() {
+        val board = BoardState(12, 12, listOf(Block(1, RED, listOf(Cell(11, 11))), Block(2, BLUE, listOf(Cell(11, 10)), inner = RED)),
+            listOf(Gate(Edge.TOP, 0, 1, RED), Gate(Edge.LEFT, 11, 1, BLUE)))
+        assertSolves(board)
+    }
+
+    /**
+     * Random boards with walls anywhere and gates on random inner and outer edges, compared with a BFS over
+     * rules written independently of the solver: walk from every cell until the way is blocked.
+     */
+    @Test
+    fun irregularBoardsMatchBruteForce() {
+        val rnd = java.util.Random(23)
+        val colors = listOf(RED, BLUE, YELLOW)
+        val shapes = listOf(rect(0, 0, 1, 1), rect(0, 0, 1, 2), rect(0, 0, 2, 1), listOf(Cell(0, 0), Cell(1, 0), Cell(1, 1)))
+        var solvable = 0
+        var inner = 0
+        repeat(700) {
+            val n = 4
+            val walls = List(1 + rnd.nextInt(4)) { Cell(rnd.nextInt(n), rnd.nextInt(n)) }.toSet()
+            val used = HashSet(walls)
+            val blocks = arrayListOf(Block(9, WALL, walls.toList(), isFixed = true))
+            for (id in 1..3) {
+                val dr = rnd.nextInt(n)
+                val dc = rnd.nextInt(n)
+                val cells = shapes[rnd.nextInt(shapes.size)].map { Cell(it.r + dr, it.c + dc) }
+                if (cells.any { it.r >= n || it.c >= n || it in used }) continue
+                used += cells
+                val color = colors[rnd.nextInt(3)]
+                blocks += Block(id, color, cells, AxisConstraint.entries[rnd.nextInt(8).coerceAtMost(2)],
+                    inner = if (rnd.nextInt(4) == 0) (colors - color)[rnd.nextInt(2)] else null)
+            }
+            // board cells (as cell + direction) that have the outside next to them
+            fun onBoard(c: Cell) = c.r in 0 until n && c.c in 0 until n && c !in walls
+            val rims = rect(0, 0, n, n).filter(::onBoard).flatMap { c -> Edge.entries.map { c to it } }
+                .filter { (c, e) -> !onBoard(Cell(c.r + e.dr, c.c + e.dc)) }.shuffled(rnd)
+            val taken = HashSet<Pair<Cell, Edge>>()
+            val gates = ArrayList<Gate>()
+            for ((k, rim) in rims.take(4).withIndex()) {
+                val (c, e) = rim
+                val next = if (e.isHorizontalEdge) Cell(c.r, c.c + 1) else Cell(c.r + 1, c.c)
+                if (rim in taken) continue
+                taken += rim
+                val length = if (next to e in rims && taken.add(next to e)) 2 else 1
+                val line = if (e.isHorizontalEdge) c.r else c.c
+                val atBorder = Cell(c.r + e.dr, c.c + e.dc) !in walls
+                gates += Gate(e, if (e.isHorizontalEdge) c.c else c.r, length, colors[k % 3], if (atBorder) Gate.BORDER else line)
+            }
+            val board = BoardState(n, n, blocks, gates)
+            if (board.isSolved) return@repeat
+            assertEquals(emptyList<String>(), board.validate())
+
+            fun moves(b: BoardState): Set<Move> = b.blocks.filter { !it.isFixed }.flatMapTo(HashSet()) { x ->
+                val others = b.blocks.filter { it.id != x.id }.flatMap { it.cells }.toSet()
+                Edge.entries.filter { x.constraint.allows(it.dr, it.dc) }.flatMap { e ->
+                    fun free(c: Cell) = c.r in 0 until n && c.c in 0 until n && c !in others
+                    val slides = (1 until n).takeWhile { k -> x.cells.all { free(Cell(it.r + e.dr * k, it.c + e.dc * k)) } }
+                    val out = gates.any { g ->
+                        g.edge == e && g.color == x.color && x.cells.all { start ->
+                            var c = start
+                            while (free(Cell(c.r + e.dr, c.c + e.dc))) c = Cell(c.r + e.dr, c.c + e.dc)
+                            val along = if (e.isHorizontalEdge) c.c else c.r
+                            val line = if (e.isHorizontalEdge) c.r else c.c
+                            along in g.startIdx until g.startIdx + g.length && line == g.lastLine(n, n)
+                        }
+                    }
+                    slides.map { Move(x.id, e.dr * it, e.dc * it) } + if (out) listOf(Move(x.id, 0, 0, e)) else emptyList()
+                }
+            }
+            var layer = setOf(board)
+            val seen = HashSet(layer)
+            var depth = 0
+            while (layer.isNotEmpty() && layer.none { it.isSolved }) {
+                depth++
+                layer = layer.flatMap { b -> moves(b).map { b.apply(it) } }.filter { seen.add(it) }.toSet()
+            }
+            assertEquals(board.toString(), moves(board), solver.legalMoves(board).toSet())
+            val res = solver.solve(board)
+            assertEquals(board.toString(), layer.isNotEmpty(), res.solved)
+            if (res.solved) {
+                solvable++
+                if (gates.any { it.line != Gate.BORDER }) inner++
+                assertTrue(replay(board, res.moves).isSolved)
+                assertEquals(board.toString(), depth, res.moves.size)
+            }
+        }
+        assertTrue("only $solvable solvable, $inner with inner gates", solvable >= 40 && inner >= 25)
+    }
 }

@@ -8,7 +8,8 @@ package com.farmblock.bot.solver
  *    stays inside the board and does not overlap another block. Fixed blocks (stones) never move.
  *  - A block exits through a [Gate] when the colors match, the gate's edge direction is allowed by the
  *    block's constraint, every cell of the block lies inside the gate's index range along that edge,
- *    and the straight path from each cell to the edge is free of other blocks.
+ *    and the straight path from each cell to the gate is free of other blocks. Gates can also be on the
+ *    inner edges of a notched board ([Gate.line]).
  *  - A two-layer block ([Block.inner]) only loses its outer layer when it exits: a block of the same
  *    shape in the inner color appears, touching the gate's edge, and has to exit through its own gate.
  *  - Goal: every non-fixed block has exited.
@@ -17,7 +18,7 @@ package com.farmblock.bot.solver
  *  - Phase 1 (fast): weighted A* (f = g + 3·h') with an informed, inadmissible heuristic h' that also
  *    counts blockers. Finds *a* solution in a few thousand states even on large levels.
  *  - Phase 2 (improve): beam searches of growing width, layered by move count, then a small plain A* on
- *    the admissible heuristic h = Σ (1 + 1 if not aligned with a matching gate). All are bounded by the
+ *    the admissible heuristic h = Σ (1 + slides to a matching gate, see [exitDistances]). All are bounded by the
  *    best solution so far (g + h ≥ best is pruned). On level 9 an 800-wide beam gives ~38-40 moves in
  *    under a second, where re-running weighted A* for 3 s only got to ~39-48.
  *  - Exit-first pruning: if any block can exit for good, that exit is the only successor. Removing a
@@ -346,6 +347,12 @@ class PuzzleSolver(
             val b = blocks[i]
             board.gates.filter { it.color == b.color && b.constraint.allows(it.edge.dr, it.edge.dc) }
         }
+
+        /** Slides needed before an exit, if only walls and stones were on the board, by position. */
+        private val exitDist: Array<IntArray> = run {
+            val fixed = board.blocks.filter { it.isFixed }.flatMapTo(HashSet()) { it.cells }
+            Array(n) { i -> if (blocks[i].isFixed) IntArray(0) else exitDistances(rows, cols, blocks[i], gatesFor[i], fixed) }
+        }
         val movable: IntArray = blocks.indices.filter { !blocks[it].isFixed }.toIntArray()
 
         /** group id per block; blocks in the same group are interchangeable. */
@@ -353,7 +360,7 @@ class PuzzleSolver(
         val groups: List<IntArray>
 
         init {
-            require(rows * cols < 127) { "Board too large for compact encoding (${rows}x$cols)" }
+            require(rows * cols <= MAX_CELLS) { "Board too large for compact encoding (${rows}x$cols)" }
             val map = blocks.indices.groupBy { i ->
                 listOf(blocks[i].color, blocks[i].constraint, blocks[i].isFixed, blocks[i].normalizedShape(),
                     // both parts of a two-layer block belong together: never interchangeable
@@ -372,12 +379,39 @@ class PuzzleSolver(
             if (edgeOrd < 0) { pos[i] = p + dr * cols + dc; return }
             pos[i] = -1
             val inner = innerOf[i]
-            if (inner >= 0) pos[inner] = when (Edge.entries[edgeOrd]) {
-                Edge.TOP -> p % cols
-                Edge.BOTTOM -> (rows - 1 - spanR[i]) * cols + p % cols
-                Edge.LEFT -> p - p % cols
-                Edge.RIGHT -> p - p % cols + cols - 1 - spanC[i]
+            if (inner >= 0) {
+                val edge = Edge.entries[edgeOrd]
+                val line = exitLine(i, p, edge)
+                pos[inner] = when (edge) {
+                    Edge.TOP -> line * cols + p % cols
+                    Edge.BOTTOM -> (line - spanR[i]) * cols + p % cols
+                    Edge.LEFT -> p - p % cols + line
+                    Edge.RIGHT -> p - p % cols + line - spanC[i]
+                }
             }
+        }
+
+        /** Same as [BoardState.exitLine]. */
+        private fun exitLine(i: Int, p: Int, edge: Edge): Int {
+            var best = -1
+            for (g in gatesFor[i]) {
+                if (g.edge != edge || !inFront(i, p, g)) continue
+                val line = g.lastLine(rows, cols)
+                val nearer = if (edge == Edge.TOP || edge == Edge.LEFT) line > best else line < best
+                if (best < 0 || nearer) best = line
+            }
+            check(best >= 0) { "exit without a gate" }
+            return best
+        }
+
+        /** Every cell of block i is in the gate's range and on the board's side of it. */
+        private fun inFront(i: Int, p: Int, g: Gate): Boolean {
+            for (j in offR[i].indices) {
+                val r = p / cols + offR[i][j]
+                val c = p % cols + offC[i][j]
+                if (!g.covers(if (g.edge.isHorizontalEdge) c else r) || !g.isInside(r, c, rows, cols)) return false
+            }
+            return true
         }
 
         fun canonicalize(pos: IntArray) {
@@ -394,19 +428,6 @@ class PuzzleSolver(
             return c
         }
 
-        fun aligned(i: Int, p: Int): Boolean {
-            val r0 = p / cols
-            val c0 = p % cols
-            gate@ for (g in gatesFor[i]) {
-                for (j in offR[i].indices) {
-                    val idx = if (g.edge.isHorizontalEdge) c0 + offC[i][j] else r0 + offR[i][j]
-                    if (!g.covers(idx)) continue@gate
-                }
-                return true
-            }
-            return false
-        }
-
         /** Admissible heuristic, or – when [informed] – an inadmissible one that also counts blockers. */
         fun h(pos: IntArray, informed: Boolean): Int {
             var h = 0
@@ -415,8 +436,7 @@ class PuzzleSolver(
                 val p = pos[i]
                 if (p == HIDDEN) h += if (informed) 2 else 1 // will need its own exit, and usually a slide
                 if (p < 0) continue
-                h += 1
-                if (!aligned(i, p)) h += 1
+                h += 1 + maxOf(exitDist[i][p], 0)
                 if (occ != null) h += minBlockers(i, p, occ)
             }
             return h
@@ -439,7 +459,7 @@ class PuzzleSolver(
                 for (j in offR[i].indices) {
                     var rr = r0 + offR[i][j] + g.edge.dr
                     var cc = c0 + offC[i][j] + g.edge.dc
-                    while (rr in 0 until rows && cc in 0 until cols) {
+                    while (g.isInside(rr, cc, rows, cols) && rr in 0 until rows && cc in 0 until cols) {
                         val o = occ[rr * cols + cc]
                         if (o != -1 && o != i && seenStamp[o] != stamp) { seenStamp[o] = stamp; seen++ }
                         rr += g.edge.dr; cc += g.edge.dc
@@ -491,13 +511,13 @@ class PuzzleSolver(
             val r0 = p / cols
             val c0 = p % cols
             val edge = gate.edge
+            if (!inFront(i, p, gate)) return false
             for (j in offR[i].indices) {
                 val r = r0 + offR[i][j]
                 val c = c0 + offC[i][j]
-                if (!gate.covers(if (edge.isHorizontalEdge) c else r)) return false
                 var rr = r + edge.dr
                 var cc = c + edge.dc
-                while (rr in 0 until rows && cc in 0 until cols) {
+                while (gate.isInside(rr, cc, rows, cols)) {
                     val o = occ[rr * cols + cc]
                     if (o != -1 && o != i) return false
                     rr += edge.dr; cc += edge.dc
@@ -508,6 +528,7 @@ class PuzzleSolver(
 
         companion object {
             const val HIDDEN = -2
+            const val MAX_CELLS = 250 // positions and HIDDEN are stored in one unsigned byte
             val DIRS = arrayOf(intArrayOf(-1, 0), intArrayOf(1, 0), intArrayOf(0, -1), intArrayOf(0, 1))
         }
     }
@@ -530,7 +551,7 @@ class PuzzleSolver(
 
         fun read(idx: Int, out: IntArray) {
             val base = idx * n
-            for (k in 0 until n) out[k] = data[base + k].toInt()
+            for (k in 0 until n) out[k] = (data[base + k].toInt() and 0xFF) - 2
         }
 
         private fun hash(pos: IntArray): Int {
@@ -541,7 +562,7 @@ class PuzzleSolver(
 
         private fun equalsAt(idx: Int, pos: IntArray): Boolean {
             val base = idx * n
-            for (k in 0 until n) if (data[base + k].toInt() != pos[k]) return false
+            for (k in 0 until n) if (data[base + k] != (pos[k] + 2).toByte()) return false
             return true
         }
 
@@ -561,7 +582,7 @@ class PuzzleSolver(
             if (size * 2 >= table.size) rehash()
             val idx = size++
             val base = idx * n
-            for (k in 0 until n) data[base + k] = pos[k].toByte()
+            for (k in 0 until n) data[base + k] = (pos[k] + 2).toByte()
             this.parent[idx] = parent; this.move[idx] = move; gArr[idx] = g
             val mask = table.size - 1
             var slot = hash(pos) and mask

@@ -307,7 +307,7 @@ class BoardDetectorTest {
     @Test
     fun detectionDoesNotDependOnResolution() {
         for (name in listOf(
-            "bug_level20_notched_board", "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
+            "bug_level23_diamond_board", "bug_level20_notched_board", "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
             "bug_level13_touching_blocks", "bug_level10_colors", "bug_level9_timeout_after_2_steps",
         )) {
             val img = loadDoc("$name.jpg") ?: continue
@@ -328,7 +328,7 @@ class BoardDetectorTest {
     @Test
     fun gatesSurviveSmallBoardRectErrors() {
         for (name in listOf(
-            "bug_level20_notched_board", "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
+            "bug_level23_diamond_board", "bug_level20_notched_board", "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
             "bug_level13_touching_blocks", "bug_level10_colors", "bug_level9_timeout_after_2_steps",
         )) {
             val img = loadDoc("$name.jpg") ?: continue
@@ -407,6 +407,31 @@ class BoardDetectorTest {
         }
         val got = BoardDetector().detect(PixelImage(img.width, img.height, px), GridSpec.AUTO)!!.boardState
         assertEquals("RR....\nRR....\n......\n......\n......\n......", got.toAscii())
+    }
+
+    /** Level 23: diamond-shaped board, two of its four gates sit on inner edges. */
+    @Test
+    fun diamondBoardWithGatesOnInnerEdges() {
+        val img = loadDoc("bug_level23_diamond_board.jpg")
+        assumeTrue("phone screenshot not found", img != null)
+        val d = BoardDetector().detect(img!!, GridSpec.AUTO)!!
+        val got = d.boardState
+        assertEquals("XX.OXX\nXRROOX\n.RROYY\nX...YX\nXBBOOX\n..RY..\nXRRYYX\nXXR.XX", got.toAscii())
+        assertEquals(7, got.blocks.count { !it.isFixed })
+        assertEquals(
+            setOf(
+                Gate(Edge.TOP, 2, 2, BlockColor.RED), Gate(Edge.BOTTOM, 2, 2, BlockColor.ORANGE),
+                Gate(Edge.LEFT, 3, 2, BlockColor.YELLOW, line = 1), Gate(Edge.RIGHT, 3, 2, BlockColor.BLUE, line = 4),
+            ),
+            got.gates.toSet(),
+        )
+        val result = PuzzleSolver().solve(got)
+        assertTrue(result.message, result.solved)
+        println("level 23: ${result.moves.size} moves, ${result.statesExplored} states, ${result.timeMs}ms ${result.message}")
+        // the exit drag must end just outside the inner gate, not at the far side of the screen
+        val blue = got.blocks.first { it.color == BlockColor.BLUE }.translated(0, 2)
+        val (x, _) = d.exitPoint(blue, Edge.RIGHT, 0.5f)
+        assertEquals(d.gridRect.left + 5.5f * d.cellWidth, x, 1f)
     }
 
     @Test

@@ -35,14 +35,16 @@ data class GridSpec(val rows: Int, val cols: Int) {
  * Detects the Farm Block board in a portrait screenshot.
  *
  * Pipeline:
- *  1. Board box: rows/columns whose long run of pixels is "not grass" → outer wooden board.
+ *  1. Board box: long runs of "not grass" pixels; for irregular outlines the largest connected area of
+ *     board colors → outer wooden board.
  *  2. Grid: the wooden frame is ~[FRAME_RATIO] of a cell thick on every side, so
  *     cell = outerWidth / (cols + 2·FRAME_RATIO). In auto mode cols/rows are chosen by edge alignment.
  *  3. Cells: majority vote of HSV-classified pixels in each cell's central area.
  *  4. Blocks: 4-connected same-color cells (split where a dark seam separates two pieces).
  *     GrayStone and cells outside a notched board → fixed block. White `<->` icons → HORIZONTAL / VERTICAL constraint.
  *     Smaller shapes of another color drawn inside a block are its inner layer ([Block.inner]).
- *  5. Gates: classify the frame strip next to each border cell; consecutive equal colors form a gate.
+ *  5. Gates: classify the frame strip on every edge between the board and the outside, including notches and
+ *     holes; consecutive equal colors form a gate.
  */
 class BoardDetector(
     private val frameRatio: Float = FRAME_RATIO,
@@ -93,6 +95,10 @@ class BoardDetector(
         val cellH = gridRect.height / rows
         val warnings = mutableListOf<String>()
 
+        // ---- cells of the bounding grid that are not part of the board
+        val view = Perspective(outer, img.width)
+        val outside = List(rows) { r -> List(cols) { c -> offBoardShare(img, view, gridRect, cellW, cellH, r, c) } }
+
         // ---- 3. + 4. cell colors and blocks. Inner layers are painted over with the color around them
         // first; candidates that turn out not to match their block's shape are dropped and it is redone.
         var layers = findLayers(img, gridRect, cellW, cellH, rows, cols)
@@ -103,6 +109,10 @@ class BoardDetector(
             confSum = 0f
             colors = List(rows) { r ->
                 List(cols) { c ->
+                    if (outside[r][c] >= WALL_MIN_SHARE) {
+                        confSum += 1f
+                        return@List BlockColor.WALL
+                    }
                     val (color, share) = classifyCell(img, layers, gridRect.left + c * cellW, gridRect.top + r * cellH, cellW, cellH)
                     confSum += share
                     color
@@ -119,7 +129,7 @@ class BoardDetector(
         }
 
         // ---- 5. gates
-        val gates = repairShades(detectGates(img, outer, gridRect, cellW, cellH, rows, cols), rawBlocks)
+        val gates = repairShades(detectGates(img, view, gridRect, cellW, cellH, colors), rawBlocks)
         val blocks = repairConstraints(rawBlocks, gates, rows, cols, warnings)
 
         // ---- confidence
@@ -154,7 +164,82 @@ class BoardDetector(
 
     // ------------------------------------------------------------------ 1. board rectangle
 
+    /**
+     * Bounding box of the board including its frame. The long-run rule is exact for (nearly) rectangular
+     * boards but only sees the middle of a board with an irregular outline (level 23), so it is checked
+     * against the outline of the connected board-colored area, which works for any shape.
+     */
     fun findBoardRect(img: PixelImage): BoardRect? {
+        val solid = findSolidRect(img)
+        val shape = findShapeRect(img) ?: return solid
+        if (solid == null) return shape
+        val tolerance = RECT_TOLERANCE * img.width
+        val same = abs(solid.left - shape.left) <= tolerance && abs(solid.right - shape.right) <= tolerance &&
+            abs(solid.top - shape.top) <= tolerance && abs(solid.bottom - shape.bottom) <= tolerance
+        return if (same) solid else shape
+    }
+
+    /** Bounding box of the largest connected area of wood, floor, block and gate colors. */
+    private fun findShapeRect(img: PixelImage): BoardRect? {
+        val step = max(1, img.width / 300)
+        val w = img.width / step
+        val h = img.height / step
+        val todo = BooleanArray(w * h) { k ->
+            val y = k / w
+            y in (h * 0.10f).toInt()..(h * 0.90f).toInt() && isBoardPixel(img.get(k % w * step, y * step))
+        }
+        var best = IntArray(0)
+        val queue = IntArray(w * h)
+        for (start in todo.indices) {
+            if (!todo[start]) continue
+            var size = 0
+            var next = 0
+            queue[size++] = start
+            todo[start] = false
+            while (next < size) {
+                val x = queue[next] % w
+                val y = queue[next++] / w
+                for ((dy, dx) in NEIGHBORS) for (d in 1..2) { // may jump over a one pixel wide dark outline
+                    val xx = x + dx * d
+                    val yy = y + dy * d
+                    if (xx !in 0 until w || yy !in 0 until h || !todo[yy * w + xx]) continue
+                    todo[yy * w + xx] = false
+                    queue[size++] = yy * w + xx
+                }
+            }
+            if (size > best.size) best = queue.copyOf(size)
+        }
+        if (best.isEmpty()) return null
+        val first = IntArray(h) { Int.MAX_VALUE }
+        val last = IntArray(h) { -1 }
+        for (k in best) {
+            first[k / w] = min(first[k / w], k % w)
+            last[k / w] = max(last[k / w], k % w)
+        }
+        val ys = (0 until h).filter { last[it] >= 0 }
+        val top = ys.first() * step.toFloat()
+        val bottom = (ys.last() + 1) * step.toFloat()
+        // The sides lean outwards towards the bottom (see [classifyFrame]): undo that before comparing rows.
+        // The few outermost rows are ignored as noise.
+        val halfWidth = (last.max() - ys.minOf { first[it] } + 1) * step / 2f
+        val lean = EDGE_LEAN * halfWidth / img.width
+        fun spread(y: Int) = lean * (y * step - (top + EDGE_PIVOT * (bottom - top)))
+        val skip = min(max(3, ys.size / 25), ys.size - 1)
+        val left = ys.map { first[it] * step + spread(it) }.sorted()[skip]
+        val right = ys.map { (last[it] + 1) * step - spread(it) }.sortedDescending()[skip]
+        if (right - left < img.width * 0.4f || bottom - top < img.height * 0.12f) return null
+        return BoardRect(left, top, right, bottom)
+    }
+
+    private fun isBoardPixel(argb: Int): Boolean {
+        if (ColorClassifier.isGrass(argb)) return false
+        val color = ColorClassifier.classify(argb) ?: return false
+        if (color != BlockColor.EMPTY_BROWN) return true
+        val c = Hsv.of(argb)
+        return c.h < 30f && c.v > 0.3f && c.v < 0.75f // not the bare earth around the board
+    }
+
+    private fun findSolidRect(img: PixelImage): BoardRect? {
         val w = img.width
         val h = img.height
         val step = max(1, w / 360) // subsample for speed on large screenshots
@@ -408,26 +493,26 @@ class BoardDetector(
         }
         val bestIdx = votes.indices.maxBy { votes[it] }
         val color = if (total == 0) BlockColor.EMPTY_BROWN else BlockColor.entries[bestIdx]
-        if (color == BlockColor.EMPTY_BROWN) {
-            val floor = floorShare(img, x0, y0, w, h)
-            if (floor < WALL_MAX_FLOOR) return BlockColor.WALL to 1f - floor
-        }
         return color to votes[bestIdx].toFloat() / (n * n)
     }
 
     /**
-     * Share of a cell's central area that is the board's floor. Boards can have notches: cells of the
-     * bounding grid that show grass and frame wood instead (level 20). Frame wood is paler than the floor.
+     * Share of a cell that is not part of the board: grass, bare earth or frame wood (paler than the floor).
+     * Boards can have any outline (level 20: a notch, level 23: a diamond), so cells of the bounding grid
+     * can lie outside. They can still contain a colored gate, so this can't be decided by majority.
      */
-    private fun floorShare(img: PixelImage, x0: Float, y0: Float, w: Float, h: Float): Float {
-        val n = 11
-        var floor = 0
+    private fun offBoardShare(img: PixelImage, view: Perspective, grid: BoardRect, cellW: Float, cellH: Float, r: Int, c: Int): Float {
+        val n = 16
+        var off = 0
         for (i in 0 until n) for (j in 0 until n) {
-            val p = img.get((x0 + w * (0.18f + 0.64f * i / (n - 1))).roundToInt(), (y0 + h * (0.18f + 0.64f * j / (n - 1))).roundToInt())
-            val hsv = Hsv.of(p)
-            if (!ColorClassifier.isGrass(p) && ColorClassifier.classify(hsv) == BlockColor.EMPTY_BROWN && hsv.s >= FLOOR_MIN_S) floor++
+            val y = grid.top + (r + 0.1f + 0.8f * (j + 0.5f) / n) * cellH
+            val x = view.x(grid.left + (c + 0.1f + 0.8f * (i + 0.5f) / n) * cellW, y)
+            val hsv = Hsv.of(img.get(x.roundToInt(), y.roundToInt()))
+            val ground = hsv.h >= 34f && hsv.h < 110f && hsv.s > 0.2f && hsv.v < 0.6f
+            val frame = hsv.s < FLOOR_MIN_S && hsv.v > 0.25f && ColorClassifier.classify(hsv) == BlockColor.EMPTY_BROWN
+            if (ground || frame) off++
         }
-        return floor.toFloat() / (n * n)
+        return off.toFloat() / (n * n)
     }
 
     // ------------------------------------------------------------------ 4. blocks
@@ -651,61 +736,85 @@ class BoardDetector(
         return result
     }
 
+    /**
+     * The board is drawn in perspective: its left and right edges lean outwards towards the bottom, by the
+     * same amount on every level, and everything in between is stretched accordingly.
+     */
+    private class Perspective(val outer: BoardRect, imageWidth: Int) {
+        private val lean = EDGE_LEAN * (outer.width / 2) / imageWidth
+
+        /** How far the real side edges are outside [outer] at height [y]. */
+        fun spread(y: Float) = lean * (y - (outer.top + EDGE_PIVOT * outer.height))
+
+        /** Real x at height [y] of a point that is at [x] on the uniform grid. */
+        fun x(x: Float, y: Float) = outer.centerX + (x - outer.centerX) * (1 + 2 * spread(y) / outer.width)
+    }
+
+    /** Looks for gates on every edge between a board cell and the outside, also inside notches and holes. */
     private fun detectGates(
-        img: PixelImage, outer: BoardRect, grid: BoardRect, cellW: Float, cellH: Float, rows: Int, cols: Int,
+        img: PixelImage, view: Perspective, grid: BoardRect, cellW: Float, cellH: Float, colors: List<List<BlockColor>>,
     ): List<Gate> {
+        val rows = colors.size
+        val cols = colors[0].size
+        fun onBoard(r: Int, c: Int) = r in 0 until rows && c in 0 until cols && colors[r][c] != BlockColor.WALL
         val gates = mutableListOf<Gate>()
         for (edge in Edge.entries) {
             val n = if (edge.isHorizontalEdge) cols else rows
-            val colorsAlong = (0 until n).map { idx -> classifyFrame(img, outer, grid, cellW, cellH, edge, idx) }
-            var i = 0
-            while (i < n) {
-                val col = colorsAlong[i]
-                if (col == null) { i++; continue }
-                var j = i
-                while (j + 1 < n && colorsAlong[j + 1] == col) j++
-                gates += Gate(edge, i, j - i + 1, col)
-                i = j + 1
+            for (line in 0 until if (edge.isHorizontalEdge) rows else cols) {
+                val atBorder = line == Gate(edge, 0, 1, BlockColor.RED).lastLine(rows, cols)
+                val colorsAlong = (0 until n).map { idx ->
+                    val r = if (edge.isHorizontalEdge) line else idx
+                    val c = if (edge.isHorizontalEdge) idx else line
+                    if (!onBoard(r, c) || onBoard(r + edge.dr, c + edge.dc)) null
+                    else classifyFrame(img, view, grid, cellW, cellH, edge, idx, line, atBorder)
+                }
+                var i = 0
+                while (i < n) {
+                    val col = colorsAlong[i]
+                    if (col == null) { i++; continue }
+                    var j = i
+                    while (j + 1 < n && colorsAlong[j + 1] == col) j++
+                    gates += Gate(edge, i, j - i + 1, col, if (atBorder) Gate.BORDER else line)
+                    i = j + 1
+                }
             }
         }
         return gates
     }
 
     /**
-     * Color of the frame strip beside border cell [idx] on [edge], or null if plain wood.
-     *
-     * The board is drawn in perspective: its left and right edges lean outwards towards the bottom, by the
-     * same amount on every level. Sampling a vertical strip instead reads grass at the top and the blocks
-     * at the bottom (level 19: only half of the samples of the lowest gate cell hit the gate).
+     * Color of the frame strip next to board cell [idx] of row/column [line] on its [edge] side, or null if
+     * plain wood. Samples follow the leaning side edges: a vertical strip reads grass at the top and the
+     * blocks at the bottom (level 19: only half of the samples of the lowest gate cell hit the gate).
      */
     private fun classifyFrame(
-        img: PixelImage, outer: BoardRect, grid: BoardRect, cellW: Float, cellH: Float, edge: Edge, idx: Int,
+        img: PixelImage, view: Perspective, grid: BoardRect, cellW: Float, cellH: Float, edge: Edge, idx: Int, line: Int, atBorder: Boolean,
     ): BlockColor? {
         val votes = IntArray(BlockColor.entries.size)
         var total = 0
         val alongSamples = 9
         val acrossSamples = 4
-        val lean = EDGE_LEAN * (outer.width / 2) / img.width
-        // how far the real side edges are outside the rectangle at height y
-        fun spread(y: Float) = lean * (y - (outer.top + EDGE_PIVOT * outer.height))
         for (a in 0 until alongSamples) {
-            val fa = 0.2f + 0.6f * a / (alongSamples - 1)
+            val along = idx + 0.2f + 0.6f * a / (alongSamples - 1)
             for (b in 0 until acrossSamples) {
-                val fb = 0.25f + 0.5f * b / (acrossSamples - 1) // 0 = outer border, 1 = grid edge
-                val x: Float
-                val y: Float
-                val side = (0.12f + 0.20f * b / (acrossSamples - 1)) * cellW // inwards from the real side edge
-                when (edge) {
-                    Edge.TOP, Edge.BOTTOM -> {
-                        y = if (edge == Edge.TOP) outer.top + (grid.top - outer.top) * fb
-                        else outer.bottom - (outer.bottom - grid.bottom) * fb
-                        val stretch = 1 + 2 * spread(y) / outer.width
-                        x = outer.centerX + (grid.left + (idx + fa) * cellW - outer.centerX) * stretch
-                    }
-                    Edge.LEFT -> { y = grid.top + (idx + fa) * cellH; x = outer.left - spread(y) + side }
-                    Edge.RIGHT -> { y = grid.top + (idx + fa) * cellH; x = outer.right + spread(y) - side }
+                val t = b / (acrossSamples - 1f)
+                // Cells between board edge and sample. Blocks in the middle of the board stick out up to ~0.17
+                // over the grid line (level 20: light blue "gate" above a light blue block); gates reach 0.35.
+                val beyond = when {
+                    !atBorder -> 0.19f + 0.14f * t
+                    edge.isHorizontalEdge -> frameRatio * (0.25f + 0.5f * t)
+                    else -> frameRatio - (0.12f + 0.20f * t)
                 }
-                val c = ColorClassifier.classify(img.get(x.roundToInt(), y.roundToInt())) ?: continue
+                val gridX: Float
+                val y: Float
+                if (edge.isHorizontalEdge) {
+                    y = grid.top + (if (edge == Edge.TOP) line - beyond else line + 1 + beyond) * cellH
+                    gridX = grid.left + along * cellW
+                } else {
+                    y = grid.top + along * cellH
+                    gridX = grid.left + (if (edge == Edge.LEFT) line - beyond else line + 1 + beyond) * cellW
+                }
+                val c = ColorClassifier.classify(img.get(view.x(gridX, y).roundToInt(), y.roundToInt())) ?: continue
                 votes[c.ordinal]++
                 total++
             }
@@ -731,6 +840,9 @@ class BoardDetector(
         /** Wooden frame thickness relative to a cell (measured on the reference screenshot ≈ 0.39). */
         const val FRAME_RATIO = 0.39f
 
+        /** Both board outlines must agree this well (share of the image width; a cell is ≥ 0.1). */
+        private const val RECT_TOLERANCE = 0.02f
+
         // Perspective of the side edges: slope = EDGE_LEAN · halfBoardWidth / imageWidth; the detected
         // rectangle touches the real edge at EDGE_PIVOT of the height (60% column rule in findBoardRect).
         private const val EDGE_LEAN = 0.081f
@@ -745,7 +857,7 @@ class BoardDetector(
 
         // cells outside a notched board
         private const val FLOOR_MIN_S = 0.54f       // floor S ≈ 0.60, frame wood ≈ 0.47
-        private const val WALL_MAX_FLOOR = 0.5f     // real floor cells ≥ 0.82, notch cells 0.14
+        private const val WALL_MIN_SHARE = 0.35f    // board cells ≤ 0.12, cells outside ≥ 0.65 (with a gate)
 
         // inner layers of two-layer blocks
         private const val LAYER_RES = 24            // samples per cell

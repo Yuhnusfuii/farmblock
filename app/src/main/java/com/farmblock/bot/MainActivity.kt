@@ -238,7 +238,7 @@ class MainActivity : AppCompatActivity() {
     private fun describe(board: BoardState, res: PuzzleSolver.Result): String {
         val sb = StringBuilder()
         sb.appendLine(board.toAscii())
-        sb.appendLine("Gates: " + board.gates.joinToString { "${it.edge.name.first()}${it.startIdx}-${it.endExclusive - 1}:${it.color.label}" })
+        sb.appendLine("Gates: " + board.gates.joinToString { "${it.edge.name.first()}${if (it.line >= 0) "@${it.line}:" else ""}${it.startIdx}-${it.endExclusive - 1}:${it.color.label}" })
         sb.appendLine()
         if (res.solved) {
             sb.appendLine("✅ ${res.moves.size} moves · ${res.statesExplored} states · ${res.timeMs} ms · ${res.message}")
