@@ -68,6 +68,14 @@ class BotEngine(
     private val detector = BoardDetector()
     private val solver = PuzzleSolver()
 
+    /**
+     * Rest of the current solution and the board it starts from, so pressing Step again continues the
+     * plan instead of solving from scratch. Only used when the captured screen shows exactly that board.
+     */
+    private class Remaining(val state: BoardState, val moves: List<Move>)
+
+    private var remaining: Remaining? = null
+
     private fun service(): BotAccessibilityService =
         BotAccessibilityService.instance ?: throw IllegalStateException("Accessibility service is not enabled")
 
@@ -97,6 +105,19 @@ class BotEngine(
 
     /** Solves the board in [detected], updating the UI. */
     private suspend fun solve(detected: DetectedBoard): Plan {
+        val known = remaining?.takeIf {
+            it.moves.isNotEmpty() && it.state.sameCellColorsAs(detected.boardState) &&
+                it.state.gates.toSet() == detected.boardState.gates.toSet()
+        }
+        if (known != null) {
+            // keep the known blocks: their ids match the planned moves
+            val current = detected.copy(boardState = known.state)
+            ui.board(current, known.state, known.moves.first())
+            ui.status("✅ ${known.moves.size} moves left")
+            return Plan(current, PuzzleSolver.Result(true, known.moves, 0, 0, "Continuing plan"))
+        }
+        remaining = null
+
         val st = detected.boardState
         ui.board(detected, st, null)
         if (st.isSolved) {
@@ -115,6 +136,7 @@ class BotEngine(
             ui.status("❌ ${res.message} (conf ${"%.0f".format(detected.confidence * 100)}%)")
             return Plan(detected, res)
         }
+        remaining = Remaining(st, res.moves)
         ui.board(detected, st, res.moves.firstOrNull())
         ui.status("✅ ${res.moves.size} moves (${res.timeMs} ms)")
         return Plan(detected, res)
@@ -181,8 +203,8 @@ class BotEngine(
         repeat(VERIFY_ATTEMPTS) { attempt ->
             val now = (scan() as? Scan.Found)?.detected
             when {
-                now != null && now.boardState.sameLayoutAs(expected) -> return MoveResult.Matched
-                now != null && now.boardState.sameLayoutAs(before) -> return MoveResult.Unchanged
+                now != null && now.boardState.sameCellColorsAs(expected) -> return MoveResult.Matched
+                now != null && now.boardState.sameCellColorsAs(before) -> return MoveResult.Unchanged
                 attempt < VERIFY_ATTEMPTS - 1 -> delay(SETTLE_DELAY_MS)
                 now == null -> return MoveResult.Lost
                 else -> return MoveResult.Changed(now)
@@ -201,10 +223,12 @@ class BotEngine(
         val expected = state.apply(move)
         when (val r = performVerified(plan.detected, state, move, "Step", retries = STEP_RETRIES)) {
             MoveResult.Matched -> {
+                remaining = Remaining(expected, moves.drop(1))
                 ui.board(plan.detected, expected, moves.getOrNull(1))
                 ui.status(if (expected.isSolved) "🎉 Done" else "✔ $move  (${moves.size - 1} left)")
             }
             MoveResult.Unchanged -> {
+                remaining = null // the plan may rest on a misdetected block: detect and solve afresh
                 ui.board(plan.detected, state, move)
                 ui.status("⚠ Block didn't move — try increasing Drag Duration")
             }
@@ -254,8 +278,10 @@ class BotEngine(
                 MoveResult.Matched -> {
                     state = state.apply(move)
                     idx++; done++
+                    remaining = Remaining(state, moves.drop(idx))
                 }
                 MoveResult.Unchanged -> {
+                    remaining = null
                     ui.board(detected, state, move)
                     ui.status("❌ $move didn't move after ${AUTO_RETRIES + 1} tries — increase Drag Duration")
                     return

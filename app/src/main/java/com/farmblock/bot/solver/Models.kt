@@ -125,6 +125,17 @@ data class BoardState(
         return layoutKeys() == other.layoutKeys()
     }
 
+    /**
+     * True when every cell shows the same color on both boards, regardless of how the cells are grouped
+     * into blocks or which arrows were read. Any slide or exit changes the cells some color occupies, so
+     * this tells "before" from "after" a move while tolerating two touching same-colored blocks being
+     * detected as one. Gates are ignored.
+     */
+    fun sameCellColorsAs(other: BoardState): Boolean =
+        rows == other.rows && cols == other.cols && cellColors() == other.cellColors()
+
+    private fun cellColors(): Map<Cell, BlockColor> = blocks.flatMap { b -> b.cells.map { it to b.color } }.toMap()
+
     private data class LayoutKey(
         val color: BlockColor,
         val constraint: AxisConstraint,

@@ -297,4 +297,23 @@ class PuzzleSolverTest {
         assertFalse(one.sameLayoutAs(two))
         assertTrue(two.sameLayoutAs(two.copy(blocks = two.blocks.reversed())))
     }
+
+    @Test
+    fun sameCellColorsIgnoresGroupingButSeesEveryMove() {
+        val level = SampleLevels.level9()
+        // 7 and 9 touching, then merged into one block as a misdetection would do
+        val touching = level.apply(Move(7, 0, 2))
+        val a = touching.block(7)!!
+        val b = touching.block(9)!!
+        val merged = touching.copy(blocks = touching.blocks.filter { it.id != 7 && it.id != 9 } + a.copy(cells = a.cells + b.cells))
+        assertTrue(merged.sameCellColorsAs(touching))
+        assertFalse(merged.sameLayoutAs(touching))
+        for (m in solver.legalMoves(touching)) assertFalse("$m", touching.apply(m).sameCellColorsAs(touching))
+    }
+
+    @Test
+    fun level9SolutionIsShort() {
+        val res = PuzzleSolver(improveMs = 15_000, timeoutMs = 30_000).solve(SampleLevels.level9())
+        assertTrue("${res.moves.size} moves", res.solved && res.moves.size <= 42)
+    }
 }

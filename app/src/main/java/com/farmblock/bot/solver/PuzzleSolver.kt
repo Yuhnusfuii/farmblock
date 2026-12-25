@@ -14,11 +14,10 @@ package com.farmblock.bot.solver
  * Search (anytime):
  *  - Phase 1 (fast): weighted A* (f = g + 3·h') with an informed, inadmissible heuristic h' that also
  *    counts blockers. Finds *a* solution in a few thousand states even on large levels.
- *  - Phase 2 (improve): a schedule of searches with decreasing weight, ending with plain A* on the
- *    admissible heuristic h = Σ (1 + 1 if not aligned with a matching gate). Every phase-2 search is
- *    branch-and-bound: successors with g + h ≥ best solution length are pruned. Phase 2 stops at its
- *    time/state budget and keeps the best solution found; if the final admissible search exhausts its
- *    (bounded) space, the best solution is proven optimal.
+ *  - Phase 2 (improve): beam searches of growing width, layered by move count, then a small plain A* on
+ *    the admissible heuristic h = Σ (1 + 1 if not aligned with a matching gate). All are bounded by the
+ *    best solution so far (g + h ≥ best is pruned). On level 9 an 800-wide beam gives ~38-40 moves in
+ *    under a second, where re-running weighted A* for 3 s only got to ~39-48.
  *  - Exit-first pruning: if any block can exit, that exit is the only successor. Removing a block
  *    never restricts the others, so completeness and optimality are preserved.
  *  - Canonical state hashing: interchangeable blocks (same color, shape, constraint) are stored in
@@ -31,11 +30,11 @@ package com.farmblock.bot.solver
  */
 class PuzzleSolver(
     private val maxStates: Int = 3_000_000,
-    private val timeoutMs: Long = 20_000,
+    private val timeoutMs: Long = 8_000,
     /** Wall-clock budget for phase 2 (improving the first solution). */
-    private val improveMs: Long = 3_000,
-    /** State budget for each phase-2 search. */
-    private val improveBudget: Int = 250_000,
+    private val improveMs: Long = 2_000,
+    /** State budget for the phase-2 search that can prove optimality (only succeeds on small boards). */
+    private val improveBudget: Int = 20_000,
 ) {
     data class Result(
         val solved: Boolean,
@@ -107,24 +106,25 @@ class PuzzleSolver(
             }
         }
 
-        // ---- phase 2: improve with decreasing weights, bounded by the best length found so far
+        // ---- phase 2: improve, bounded by the best length found so far
         var best: List<Move> = first.moves
         var optimal = false
         val improveDeadline = minOf(deadline, System.currentTimeMillis() + improveMs)
-        phases@ for ((wg, wh, informed) in IMPROVE_SCHEDULE) {
-            // repeat a phase while it keeps finding shorter solutions (the tighter bound changes the search)
-            while (true) {
-                if (System.currentTimeMillis() >= improveDeadline || shouldStop()) break@phases
-                val r = search(
-                    ctx, wg, wh, informed, budget = improveBudget, deadline = improveDeadline,
-                    shouldStop = shouldStop, bound = best.size,
-                )
-                expanded += r.expanded
-                // An exhausted bounded search proves that nothing shorter than `best` exists.
-                if (r.exhausted && r.moves == null) { optimal = true; break@phases }
-                if (r.moves == null || r.moves.size >= best.size) break
-                best = r.moves
-            }
+        for (width in BEAM_WIDTHS) {
+            if (System.currentTimeMillis() >= improveDeadline || shouldStop()) break
+            val r = beam(ctx, width, bound = best.size, deadline = improveDeadline, shouldStop = shouldStop)
+            expanded += r.expanded
+            if (r.moves != null) best = r.moves
+        }
+        // Small boards: a bounded admissible A* finds the optimum or proves that `best` already is one.
+        if (System.currentTimeMillis() < improveDeadline && !shouldStop()) {
+            val r = search(
+                ctx, gWeight = 1, hWeight = 1, informed = false, budget = improveBudget,
+                deadline = improveDeadline, shouldStop = shouldStop, bound = best.size,
+            )
+            expanded += r.expanded
+            if (r.moves != null) best = r.moves
+            optimal = r.moves != null || r.exhausted
         }
 
         val ms = System.currentTimeMillis() - start
@@ -234,17 +234,70 @@ class PuzzleSolver(
         }
     }
 
-    private data class Phase(val gWeight: Int, val hWeight: Int, val informed: Boolean)
+    /**
+     * Beam search by depth: expands whole move-count layers, keeping only the [width] most promising
+     * states (lowest informed heuristic) of each. Returns the first solution shorter than [bound], or
+     * null. Incomplete, so a null result proves nothing.
+     */
+    private fun beam(ctx: Context, width: Int, bound: Int, deadline: Long, shouldStop: () -> Boolean): SearchOutcome {
+        val store = StateStore(ctx.n)
+        val init = ctx.initialPositions()
+        ctx.canonicalize(init)
+        var layer = IntArrayList().apply { add(store.insert(init, parent = -1, move = 0, g = 0)) }
+        val pos = IntArray(ctx.n)
+        val tmp = IntArray(ctx.n)
+        var expanded = 0
+        var g = 0
+        while (!layer.isEmpty() && g + 1 < bound) {
+            g++
+            val byScore = ArrayList<IntArrayList>()
+            var goal = -1
+            for (k in 0 until layer.size) {
+                if ((++expanded and 0xFF) == 0 && (System.currentTimeMillis() > deadline || shouldStop())) {
+                    return SearchOutcome(null, expanded, exhausted = false)
+                }
+                val node = layer[k]
+                store.read(node, pos)
+                val occ = ctx.occupancy(pos)
+
+                fun push(blockIdx: Int, dr: Int, dc: Int, edgeOrd: Int) {
+                    pos.copyInto(tmp)
+                    tmp[blockIdx] = if (edgeOrd >= 0) -1 else pos[blockIdx] + dr * ctx.cols + dc
+                    ctx.canonicalize(tmp)
+                    if (store.find(tmp) >= 0) return // layers are visited in depth order: never cheaper
+                    if (g + ctx.h(tmp, informed = false) >= bound) return
+                    val idx = store.insert(tmp, node, encodeMove(blockIdx, dr, dc, edgeOrd), g)
+                    if (ctx.remaining(tmp) == 0) { goal = idx; return }
+                    val score = ctx.h(tmp, informed = true)
+                    while (byScore.size <= score) byScore += IntArrayList()
+                    byScore[score].add(idx)
+                }
+
+                var exited = false
+                loop@ for (i in ctx.movable) {
+                    if (pos[i] < 0) continue
+                    for (gate in ctx.gatesFor[i]) if (ctx.canExit(i, pos[i], gate, occ)) {
+                        push(i, 0, 0, gate.edge.ordinal); exited = true; break@loop
+                    }
+                }
+                if (!exited) for (i in ctx.movable) {
+                    if (pos[i] >= 0) ctx.forEachSlide(i, pos[i], occ) { dr, dc -> push(i, dr, dc, -1) }
+                }
+                if (goal >= 0) return SearchOutcome(store.path(goal, ctx), expanded, exhausted = false)
+            }
+            val next = IntArrayList()
+            fill@ for (bucket in byScore) for (k in 0 until bucket.size) {
+                if (next.size >= width) break@fill
+                next.add(bucket[k])
+            }
+            layer = next
+        }
+        return SearchOutcome(null, expanded, exhausted = false)
+    }
 
     private companion object {
-        /** Phase-2 searches, from greedy to optimal. The last one (admissible, weight 1) can prove optimality. */
-        val IMPROVE_SCHEDULE = listOf(
-            Phase(1, 2, informed = true),
-            Phase(1, 1, informed = true),
-            Phase(3, 2, informed = true),
-            Phase(2, 1, informed = true),
-            Phase(1, 1, informed = false),
-        )
+        /** Beam widths tried in order; each one is bounded by the best solution so far. */
+        val BEAM_WIDTHS = intArrayOf(200, 800)
     }
 
     // ---------------------------------------------------------------- move encoding
@@ -313,7 +366,7 @@ class PuzzleSolver(
         /** Admissible heuristic, or – when [informed] – an inadmissible one that also counts blockers. */
         fun h(pos: IntArray, informed: Boolean): Int {
             var h = 0
-            val occ = if (informed) occupancy(pos) else null
+            val occ = if (informed) occupancy(pos, scratchOcc) else null
             for (i in movable) {
                 val p = pos[i]
                 if (p < 0) continue
@@ -323,6 +376,8 @@ class PuzzleSolver(
             }
             return h
         }
+
+        private val scratchOcc = IntArray(rows * cols)
 
         /** Scratch marks for [minBlockers] (a block is "seen" when its entry equals the current stamp). */
         private val seenStamp = IntArray(n)
@@ -350,8 +405,8 @@ class PuzzleSolver(
             return if (best == Int.MAX_VALUE) 0 else best
         }
 
-        fun occupancy(pos: IntArray): IntArray {
-            val occ = IntArray(rows * cols) { -1 }
+        fun occupancy(pos: IntArray, occ: IntArray = IntArray(rows * cols)): IntArray {
+            occ.fill(-1)
             for (i in 0 until n) {
                 val p = pos[i]
                 if (p < 0) continue
@@ -551,6 +606,8 @@ class PuzzleSolver(
     private class IntArrayList {
         private var a = IntArray(16)
         private var s = 0
+        val size: Int get() = s
+        operator fun get(i: Int) = a[i]
         fun isEmpty() = s == 0
         fun add(v: Int) { if (s == a.size) a = a.copyOf(s * 2); a[s++] = v }
         fun removeLast(): Int = a[--s]

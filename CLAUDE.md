@@ -20,14 +20,14 @@ export ANDROID_HOME="C:\Users\huyng\AppData\Local\Android\Sdk"     # needs platf
   framework calls return 0/null there. Keep solver/vision/update logic pure Kotlin so it stays testable.
   `org.json` is a real `testImplementation` dependency because android.jar only ships stubs.
 - `BoardDetectorTest` reads `docs/reference_level9.jpg` and `docs/bug_level9_phone_overlay.jpg` (real phone
-  screenshot with the debug overlay on); don't move/rename them.
+  screenshot with the debug overlay on) and `docs/bug_level9_timeout_after_2_steps.jpg`; don't move/rename them.
 - Always run the full command above and confirm all tests pass before claiming a change is done.
 
 ## Architecture map (`app/src/main/java/com/farmblock/bot/`)
 
 | Path | Role |
 |---|---|
-| `solver/` | `Models.kt` (`BoardState`, `Block`, `Gate`, `Move`, `sameLayoutAs`, `canEverExit`), `PuzzleSolver` (anytime: fast weighted A* first, then bounded improvement; exit-first pruning), `SampleLevels.level9()` |
+| `solver/` | `Models.kt` (`BoardState`, `Block`, `Gate`, `Move`, `sameLayoutAs`, `canEverExit`), `PuzzleSolver` (anytime: fast weighted A* first, then beam search to shorten it; exit-first pruning), `SampleLevels.level9()` |
 | `vision/` | `BoardDetector` (screenshot → `DetectedBoard`), `ColorClassifier`, `DebugRenderer`, `PixelImage` |
 | `service/BotAccessibilityService` | `takeScreenshot` + `drag()` via `dispatchGesture` |
 | `service/BotEngine` | closed-loop pipeline: capture → detect → solve → drag → verify |
@@ -54,11 +54,12 @@ These each fixed a real bug. Do not "simplify" them away.
    `beforeCapture()` sets view alpha to 0 so the overlay doesn't appear in screenshots. (View alpha is a
    separate thing from window `LayoutParams.alpha`; the 0.8 limit applies to the window alpha.)
 
-3. **`BotEngine` stays closed-loop.** After every drag: capture → detect → compare with `sameLayoutAs`
+3. **`BotEngine` stays closed-loop.** After every drag: capture → detect → compare with `sameCellColorsAs`
    against the expected state (matched) and the previous state (unchanged → retry with a longer drag),
    and re-solve from what is actually on screen if it's something else. Never play a precomputed move list
    blind. Why: animations, missed drags and detection noise made open-loop playback get out of sync and
-   drag the wrong blocks.
+   drag the wrong blocks. `BotEngine.remaining` lets Step continue the previous plan without re-solving, but
+   only when the fresh capture shows exactly the expected board; keep that check.
 
 4. **Level 9 (`docs/reference_level9.jpg`) is 7 cols × 8 rows (`7x8`), not 6×6.** Grid specs are
    `cols x rows`. Tests and `SampleLevels.level9()` depend on this.
@@ -89,6 +90,11 @@ These each fixed a real bug. Do not "simplify" them away.
    elongated and filled like an arrow. Why: the cyan arrow is tinted (S≈0.47) on real phones and was
    missed by a fixed white threshold, while a plain 2x2 block got a bogus `<->` → unsolvable → timeout.
    `BoardDetector.repairConstraints` drops an arrow that would make a block unable to ever exit.
+
+8. **`BoardDetector.hasSeam` accepts a shallow seam (~12% darker) but requires it along nearly the whole
+   shared boundary.** Why: touching dark-green blocks on a real phone differ by only ~20% at the seam; the old
+   "45% darker" rule merged them into one S-shaped block → unsolvable → timeout after a couple of moves.
+   Test: `docs/bug_level9_timeout_after_2_steps.jpg`.
 
 ## Release checklist
 

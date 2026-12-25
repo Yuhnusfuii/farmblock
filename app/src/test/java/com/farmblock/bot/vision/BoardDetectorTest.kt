@@ -108,6 +108,26 @@ class BoardDetectorTest {
         assertEquals("cyan (7,2)", AxisConstraint.HORIZONTAL, constraintAt(7, 2))
     }
 
+    /**
+     * Regression for the timeout after two steps: a dark-green block slid next to another dark-green
+     * block. The seam between them is only ~20% darker than the blocks, so they were merged into one
+     * S-shaped block, which made the board unsolvable.
+     */
+    @Test
+    fun separatesTouchingSameColorBlocks() {
+        val img = loadDoc("bug_level9_timeout_after_2_steps.jpg")
+        assumeTrue("phone screenshot not found", img != null)
+        val got = BoardDetector().detect(img!!, GridSpec.AUTO)!!.boardState
+        val level9 = SampleLevels.level9()
+        val expected = level9
+            .apply(com.farmblock.bot.solver.Move(8, 0, 1))
+            .apply(com.farmblock.bot.solver.Move(7, 0, 2))
+        assertTrue(got.toAscii(), got.sameLayoutAs(expected))
+        assertEquals(expected.gates.toSet(), got.gates.toSet())
+        val res = PuzzleSolver().solve(got)
+        assertTrue(res.message, res.solved)
+    }
+
     @Test
     fun gateParsingOfGridSpec() {
         assertEquals(GridSpec(6, 6), GridSpec.parse("6x6"))

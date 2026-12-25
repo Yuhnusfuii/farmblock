@@ -292,34 +292,40 @@ class BoardDetector(
         return blocks
     }
 
-    /** True when a dark seam separates two adjacent same-colored cells (= two different blocks). */
+    /**
+     * True when a dark seam separates two adjacent same-colored cells (= two different blocks).
+     *
+     * The seam between touching blocks can be shallow: on a real phone the bevel between two dark-green
+     * blocks is only ~20% darker than their bodies (V 84 vs 106). What sets it apart from a face drawn
+     * inside one block is that it runs along (almost) the whole shared boundary, so a small dip is enough
+     * but it must show up on nearly every scan line.
+     */
     private fun hasSeam(img: PixelImage, grid: BoardRect, cellW: Float, cellH: Float, a: Cell, b: Cell): Boolean {
         val horizontalNeighbor = a.r == b.r
         var seams = 0
-        for (t in floatArrayOf(0.3f, 0.5f, 0.7f)) {
-            // walk across the shared boundary from the center of a to the center of b
-            val samples = 24
-            var minV = 1f
-            var edgeV = 0f
-            for (k in 0..samples) {
-                val f = k.toFloat() / samples
+        for (line in 0 until SEAM_LINES) {
+            val t = 0.2f + 0.6f * line / (SEAM_LINES - 1)
+            // brightness at offset f (cell units) from the shared boundary
+            fun v(f: Float): Float {
                 val x: Float
                 val y: Float
                 if (horizontalNeighbor) {
-                    x = grid.left + (min(a.c, b.c) + 0.5f + f) * cellW
+                    x = grid.left + (max(a.c, b.c) + f) * cellW
                     y = grid.top + (a.r + t) * cellH
                 } else {
                     x = grid.left + (a.c + t) * cellW
-                    y = grid.top + (min(a.r, b.r) + 0.5f + f) * cellH
+                    y = grid.top + (max(a.r, b.r) + f) * cellH
                 }
-                val v = Hsv.of(img.get(x.roundToInt(), y.roundToInt())).v
-                if (k in samples * 3 / 8..samples * 5 / 8) minV = min(minV, v)
-                if (k < samples / 5 || k > samples * 4 / 5) edgeV += v
+                return Hsv.of(img.get(x.roundToInt(), y.roundToInt())).v
             }
-            edgeV /= (samples / 5 * 2).coerceAtLeast(1)
-            if (minV < edgeV * 0.55f) seams++
+            // darkness must be sustained over 3 samples (~0.04 cell): ignores 1-px compression fringes
+            val near = FloatArray(17) { v((it - 8) * 0.02f) }
+            val seam = (0..near.size - 3).minOf { max(near[it], max(near[it + 1], near[it + 2])) }
+            // darker side's typical body brightness (median ignores face details and highlights)
+            fun body(sign: Int) = (0..6).map { v(sign * (0.24f + it * 0.04f)) }.sorted()[3]
+            if (seam < min(body(-1), body(1)) * SEAM_MAX_REL_V) seams++
         }
-        return seams >= 3
+        return seams >= SEAM_LINES - 1
     }
 
     /**
@@ -478,6 +484,10 @@ class BoardDetector(
         const val MIN_N = 4
         const val MAX_N = 10
         const val DEFAULT_N = 6
+
+        // seam between touching same-colored blocks
+        private const val SEAM_LINES = 7
+        private const val SEAM_MAX_REL_V = 0.88f
 
         // arrow icon detection (sizes in cell units)
         private const val ARROW_MAX_S = 0.58f       // icon saturation never above this…
