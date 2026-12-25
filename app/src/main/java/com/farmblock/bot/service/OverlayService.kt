@@ -68,7 +68,7 @@ class OverlayService : Service(), BotEngine.Ui {
         super.onCreate()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         settings = BotSettings(this)
-        engine = BotEngine(settings, this)
+        engine = BotEngine(settings, this, { BotAccessibilityService.instance })
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

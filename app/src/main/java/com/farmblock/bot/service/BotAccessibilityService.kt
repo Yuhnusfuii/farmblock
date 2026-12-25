@@ -6,21 +6,23 @@ import android.graphics.Bitmap
 import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
+import com.farmblock.bot.vision.PixelImage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
-import kotlin.math.hypot
-import kotlin.math.max
 
 /**
  * Accessibility service that gives the bot "eyes and hands":
  *  - [capture]: screenshot via [AccessibilityService.takeScreenshot] (API 30+)
  *  - [drag]: single continuous drag stroke via [dispatchGesture]
  */
-class BotAccessibilityService : AccessibilityService() {
+class BotAccessibilityService : AccessibilityService(), BotEngine.Device {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -37,6 +39,14 @@ class BotAccessibilityService : AccessibilityService() {
         if (instance === this) instance = null
         super.onDestroy()
     }
+
+    override suspend fun screenshot(): PixelImage? {
+        val bmp = capture() ?: return null
+        return try { withContext(Dispatchers.Default) { PixelImage.fromBitmap(bmp) } } finally { bmp.recycle() }
+    }
+
+    override fun now(): Long = SystemClock.uptimeMillis()
+    override suspend fun pause(ms: Long) = delay(ms)
 
     /** Takes a screenshot of the default display as a software ARGB_8888 bitmap, or null on failure. */
     suspend fun capture(): Bitmap? {
@@ -78,28 +88,16 @@ class BotAccessibilityService : AccessibilityService() {
      * gesture into a held stroke + continued stroke leaves an IPC gap between the two dispatches,
      * which real games treat as a tap and release/cancel the drag.)
      *
-     * The duration is stretched for long drags (exits) so the finger never outruns the game's touch
-     * tracking: at least ~1.5 px/ms, clamped to [MIN_DRAG_MS]..[MAX_DRAG_MS]
-     * (paths around corners may take longer, they never go faster than that speed).
+     * Speed and corners: see [DragShape].
      */
-    suspend fun drag(points: List<Pair<Float, Float>>, durationMs: Long): Boolean {
-        val w = resources.displayMetrics.widthPixels.toFloat()
-        val h = resources.displayMetrics.heightPixels.toFloat()
-        val pts = points.mapIndexed { i, (x, y) -> if (i == 0) x to y else x.coerceIn(1f, w - 1f) to y.coerceIn(1f, h - 1f) }
-        val legs = pts.zipWithNext()
-        val travelMs = (legs.sumOf { (a, b) -> hypot(b.first - a.first, b.second - a.second).toDouble() } / 1.5).toLong()
-        val longest = if (legs.size > 1) max(MAX_DRAG_MS, travelMs) else MAX_DRAG_MS
-        val actualDurationMs = max(durationMs, travelMs).coerceIn(MIN_DRAG_MS, longest)
+    override suspend fun drag(points: List<Pair<Float, Float>>, durationMs: Long): Boolean {
+        val metrics = resources.displayMetrics
+        val shape = DragShape.of(points, durationMs, metrics.widthPixels.toFloat(), metrics.heightPixels.toFloat())
         val path = Path().apply {
-            moveTo(pts[0].first, pts[0].second)
-            // intermediate points → smooth, constant-speed motion with plenty of MOVE events
-            val steps = 12
-            for ((a, b) in legs) for (i in 1..steps) {
-                val t = i / steps.toFloat()
-                lineTo(a.first + (b.first - a.first) * t, a.second + (b.second - a.second) * t)
-            }
+            moveTo(shape.line[0].first, shape.line[0].second)
+            for (k in 1 until shape.line.size) lineTo(shape.line[k].first, shape.line[k].second)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0, actualDurationMs)
+        val stroke = GestureDescription.StrokeDescription(path, 0, shape.durationMs)
         return dispatch(GestureDescription.Builder().addStroke(stroke).build())
     }
 
@@ -118,8 +116,6 @@ class BotAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "FarmBlockBot"
-        private const val MIN_DRAG_MS = 250L
-        private const val MAX_DRAG_MS = 1100L
 
         @Volatile
         var instance: BotAccessibilityService? = null

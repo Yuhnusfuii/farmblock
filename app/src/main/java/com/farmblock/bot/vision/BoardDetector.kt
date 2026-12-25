@@ -58,7 +58,14 @@ class BoardDetector(
      * doesn't fit this board (stretched cells, blocks that match no gate) and the auto-detected size
      * does, the auto size is used. See [detectExact] to force a size.
      */
-    fun detect(img: PixelImage, grid: GridSpec = GridSpec.AUTO): DetectedBoard? {
+    fun detect(img: PixelImage, grid: GridSpec = GridSpec.AUTO): DetectedBoard? =
+        detectAny(img, grid)?.takeIf(::looksReal)
+
+    /** Popups (time up, level complete) have a big frame too, but their "cells" are a mix of colors. */
+    private fun looksReal(d: DetectedBoard) =
+        d.confidence >= MIN_CONFIDENCE || d.boardState.blocks.none { !it.isFixed } // empty, or only ice left
+
+    private fun detectAny(img: PixelImage, grid: GridSpec): DetectedBoard? {
         val outer = findBoardRect(img) ?: return null
         val (autoRows, autoCols) = autoGrid(img, outer)
         if (grid.isAuto) return analyze(img, outer, autoRows, autoCols)
@@ -71,7 +78,7 @@ class BoardDetector(
 
     /** Detects the board with a grid size that is already known (e.g. while a level is being played). */
     fun detectExact(img: PixelImage, rows: Int, cols: Int): DetectedBoard? =
-        findBoardRect(img)?.let { analyze(img, it, rows, cols) }
+        findBoardRect(img)?.let { analyze(img, it, rows, cols) }?.takeIf(::looksReal)
 
     /**
      * Quick look at a board that was detected before: the frame, the outside cells and the gates never change
@@ -86,6 +93,14 @@ class BoardDetector(
             d.boardState.unexitableBlocks().isEmpty()
 
     private fun analyze(img: PixelImage, outer: BoardRect, rows: Int, cols: Int): DetectedBoard {
+        val d = analyzeIn(img, outer, rows, cols)
+        if (d.boardState.blocks.none { it.color == BlockColor.WALL }) return d
+        // notches in the sides make the "long run" rule measure the board too narrow (level 27: 7 px per side)
+        val shape = findShapeRect(img)
+        return if (shape == null || shape == outer) d else analyzeIn(img, shape, rows, cols)
+    }
+
+    private fun analyzeIn(img: PixelImage, outer: BoardRect, rows: Int, cols: Int): DetectedBoard {
         val cellW = outer.width / (cols + 2 * frameRatio)
         val cellH = outer.height / (rows + 2 * frameRatio)
         val gridRect = BoardRect(
@@ -175,6 +190,7 @@ class BoardDetector(
             confidence = confidence.coerceIn(0f, 1f),
             cellColors = colors,
             warnings = warnings,
+            widening = 2 * EDGE_LEAN * (outer.width / 2) / img.width / outer.width,
         )
     }
 
@@ -861,7 +877,8 @@ class BoardDetector(
         // Perspective of the side edges: slope = EDGE_LEAN · halfBoardWidth / imageWidth; the detected
         // rectangle touches the real edge at EDGE_PIVOT of the height (60% column rule in findBoardRect).
         private const val EDGE_LEAN = 0.081f
-        private const val EDGE_PIVOT = 0.4f
+        const val EDGE_PIVOT = 0.4f
+        private const val MIN_CONFIDENCE = 0.5f     // boards ≥ 0.9 (0.65 with a missed gate), "time up" popup 0.31
         private const val GATE_MINORITY = 0.27f
         const val MIN_N = 4
         const val MAX_N = 12

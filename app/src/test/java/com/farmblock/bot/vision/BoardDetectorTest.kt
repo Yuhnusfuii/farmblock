@@ -307,7 +307,7 @@ class BoardDetectorTest {
     @Test
     fun detectionDoesNotDependOnResolution() {
         for (name in listOf(
-            "bug_level24_notch_top", "bug_level23_diamond_board", "bug_level20_notched_board", "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
+            "bug_level27_wide_gates", "bug_level24_notch_top", "bug_level23_diamond_board", "bug_level20_notched_board", "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
             "bug_level13_touching_blocks", "bug_level10_colors", "bug_level9_timeout_after_2_steps",
         )) {
             val img = loadDoc("$name.jpg") ?: continue
@@ -328,7 +328,7 @@ class BoardDetectorTest {
     @Test
     fun gatesSurviveSmallBoardRectErrors() {
         for (name in listOf(
-            "bug_level24_notch_top", "bug_level23_diamond_board", "bug_level20_notched_board", "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
+            "bug_level27_wide_gates", "bug_level24_notch_top", "bug_level23_diamond_board", "bug_level20_notched_board", "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
             "bug_level13_touching_blocks", "bug_level10_colors", "bug_level9_timeout_after_2_steps",
         )) {
             val img = loadDoc("$name.jpg") ?: continue
@@ -430,8 +430,7 @@ class BoardDetectorTest {
         println("level 23: ${result.moves.size} moves, ${result.statesExplored} states, ${result.timeMs}ms ${result.message}")
         // the exit drag must end just outside the inner gate, not at the far side of the screen
         val blue = got.blocks.first { it.color == BlockColor.BLUE }.translated(0, 2)
-        val (x, _) = d.exitPoint(blue, Edge.RIGHT, 0.5f)
-        assertEquals(d.gridRect.left + 5.5f * d.cellWidth, x, 1f)
+        assertEquals(d.toScreen(4.5, 5.5).first, d.exitPoint(blue, Edge.RIGHT, 0.5f).first, 1f)
     }
 
     /**
@@ -478,6 +477,39 @@ class BoardDetectorTest {
             assertTrue(res.message, res.solved)
             assertEquals("all visible blocks leave", 3, res.moves.count { it.isExit })
         }
+    }
+
+    /** Drags are only as good as this: block edges measured by hand in the level 27 screenshot. */
+    @Test
+    fun toScreenFollowsThePerspective() {
+        val img = loadDoc("bug_level27_wide_gates.jpg")
+        assumeTrue("phone screenshot not found", img != null)
+        val d = BoardDetector().detect(img!!, GridSpec.AUTO)!!
+        assertEquals("YYRgPgg\nYYRgPgg\n..ggg..\nXC.g.YX\nX.RPY.X\nX.RPY.X\n.P.b.R.\nYYbbbCC\nYY...CC", d.boardState.toAscii())
+        for ((r, y) in listOf(2 to 727, 3 to 824, 4 to 925, 6 to 1132, 7 to 1239, 8 to 1346, 9 to 1455)) {
+            assertEquals("row $r", y.toFloat(), d.toScreen(r.toDouble(), 3.5).second, 6f)
+        }
+        for ((c, x) in listOf(0 to 97, 2 to 298, 3 to 399, 4 to 500, 5 to 601, 7 to 802)) assertEquals("top, column $c", x.toFloat(), d.toScreen(1.0, c.toDouble()).first, 6f)
+        for ((c, x) in listOf(0 to 74, 2 to 289, 5 to 610, 7 to 826)) assertEquals("bottom, column $c", x.toFloat(), d.toScreen(7.6, c.toDouble()).first, 6f)
+    }
+
+    /** Boards without movable blocks are real, too: the level is done, or only ice is left to break. */
+    @Test
+    fun emptyBoardIsStillABoard() {
+        val img = loadDoc("bug_level10_colors.jpg")
+        assumeTrue("phone screenshot not found", img != null)
+        val d = BoardDetector().detect(img!!, GridSpec.AUTO)!!
+        val empty = Screens.render(img, d, d.boardState.copy(blocks = emptyList()))
+        assertTrue(BoardDetector().detectExact(empty, 6, 6)!!.boardState.isSolved)
+    }
+
+    /** The "time up" popup was read as a board of light blue, orange, … blocks. */
+    @Test
+    fun popupIsNotABoard() {
+        val img = loadDoc("popup_time_up.jpg")
+        assumeTrue("phone screenshot not found", img != null)
+        assertEquals(null, BoardDetector().detect(img!!, GridSpec.AUTO))
+        assertEquals(null, BoardDetector().detectExact(img, 9, 7))
     }
 
     @Test

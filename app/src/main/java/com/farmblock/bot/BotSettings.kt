@@ -1,23 +1,24 @@
 package com.farmblock.bot
 
 import android.content.Context
+import com.farmblock.bot.service.BotEngine
 import com.farmblock.bot.vision.GridSpec
 
 /** Persistent user settings (SharedPreferences). */
-class BotSettings(context: Context) {
+class BotSettings(context: Context) : BotEngine.Tuning {
     private val prefs = context.applicationContext.getSharedPreferences("bot_settings", Context.MODE_PRIVATE)
 
-    var gridSpec: GridSpec
+    override var gridSpec: GridSpec
         get() = GridSpec.parse(prefs.getString(KEY_GRID, GridSpec.AUTO.toString()))
         set(v) = prefs.edit().putString(KEY_GRID, v.toString()).apply()
 
     /** Duration of one drag gesture in ms. */
-    var dragDurationMs: Long
+    override var dragDurationMs: Long
         get() = prefs.getLong(KEY_DRAG, DEFAULT_DRAG_MS)
         set(v) = prefs.edit().putLong(KEY_DRAG, v).apply()
 
     /** Pause between consecutive moves in ms (lets the game animation finish). */
-    var stepDelayMs: Long
+    override var stepDelayMs: Long
         get() = prefs.getLong(KEY_DELAY, 500L)
         set(v) = prefs.edit().putLong(KEY_DELAY, v).apply()
 

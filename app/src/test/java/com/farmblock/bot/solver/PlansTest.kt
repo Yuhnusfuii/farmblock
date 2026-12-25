@@ -74,6 +74,15 @@ class PlansTest {
     }
 
     @Test
+    fun fewestDragsGivesLegalAndShorterPlans() {
+        val board = SampleLevels.level9()
+        val plan = PuzzleSolver(fewestDrags = true).solve(board)
+        assertTrue(replay(board, plan.moves).isSolved)
+        val usual = solver.solve(board).moves
+        assertTrue("${Plans.strokes(plan.moves)} vs ${Plans.strokes(usual)}", Plans.strokes(plan.moves) < Plans.strokes(usual))
+    }
+
+    @Test
     fun hopelessBoardIsNotResumed() {
         val board = SampleLevels.level9()
         assertNull(Plans.resume(board, solver.solve(board).moves) { false })

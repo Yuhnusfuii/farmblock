@@ -11,8 +11,8 @@ android {
         applicationId = "com.farmblock.bot"
         minSdk = 30
         targetSdk = 36
-        versionCode = 16
-        versionName = "1.0.15"
+        versionCode = 17
+        versionName = "1.0.16"
     }
 
     buildTypes {

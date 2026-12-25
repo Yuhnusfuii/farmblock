@@ -43,6 +43,8 @@ class PuzzleSolver(
     private val improveMs: Long = 2_000,
     /** State budget for the phase-2 search that can prove optimality (only succeeds on small boards). */
     private val improveBudget: Int = 20_000,
+    /** Look for the fewest drags (a drag can go around corners) instead of the fewest straight slides. */
+    private val fewestDrags: Boolean = false,
 ) {
     data class Result(
         val solved: Boolean,
@@ -163,6 +165,16 @@ class PuzzleSolver(
         var best: List<Move> = first.moves
         var optimal = false
         val improveDeadline = minOf(deadline, System.currentTimeMillis() + improveMs * maxOf(best.size, LONG_SOLUTION) / LONG_SOLUTION)
+        if (fewestDrags) {
+            best = Plans.groupByBlock(board, compact(best))
+            for (width in DRAG_BEAM_WIDTHS) {
+                if (System.currentTimeMillis() >= improveDeadline || shouldStop()) break
+                val r = dragBeam(board, ctx, width, bound = Plans.strokes(best), deadline = improveDeadline, shouldStop = shouldStop)
+                expanded += r.expanded
+                if (r.moves != null) best = r.moves
+            }
+            return Result(true, best, expanded, System.currentTimeMillis() - start, "Solved")
+        }
         for (width in BEAM_WIDTHS) {
             if (System.currentTimeMillis() >= improveDeadline || shouldStop()) break
             val r = beam(ctx, width, bound = best.size, deadline = improveDeadline, shouldStop = shouldStop)
@@ -355,7 +367,97 @@ class PuzzleSolver(
         return SearchOutcome(null, expanded, exhausted = false)
     }
 
+    /**
+     * Like [beam], but one step is a whole drag: a block goes to any cell it can reach, and out if there is a
+     * gate. [bound] and the layers count drags. If a block can leave for good, that is the only step tried.
+     */
+    private fun dragBeam(board: BoardState, ctx: Context, width: Int, bound: Int, deadline: Long, shouldStop: () -> Boolean): SearchOutcome {
+        val store = StateStore(ctx.n)
+        val init = ctx.initialPositions()
+        ctx.canonicalize(init)
+        var layer = IntArrayList().apply { add(store.insert(init, parent = -1, move = 0, g = 0)) }
+        val pos = IntArray(ctx.n)
+        val tmp = IntArray(ctx.n)
+        val reached = Array(ctx.n) { IntArrayList() }
+        var expanded = 0
+        var g = 0
+        while (!layer.isEmpty() && g + 1 < bound) {
+            g++
+            val byScore = ArrayList<IntArrayList>()
+            var goal = -1
+            for (l in 0 until layer.size) {
+                if ((++expanded and 0x3F) == 0 && (System.currentTimeMillis() > deadline || shouldStop())) {
+                    return SearchOutcome(null, expanded, exhausted = false)
+                }
+                val node = layer[l]
+                store.read(node, pos)
+                val occ = ctx.occupancy(pos)
+
+                fun push(i: Int, p: Int, edgeOrd: Int) {
+                    pos.copyInto(tmp)
+                    tmp[i] = p
+                    if (edgeOrd >= 0) ctx.move(tmp, i, 0, 0, edgeOrd)
+                    ctx.canonicalize(tmp)
+                    if (store.find(tmp) >= 0 || g + ctx.remaining(tmp) >= bound) return
+                    val idx = store.insert(tmp, node, (i shl 12) or ((edgeOrd + 1) shl 8) or p, g)
+                    if (ctx.remaining(tmp) == 0) { goal = idx; return }
+                    val score = ctx.h(tmp, informed = true)
+                    while (byScore.size <= score) byScore += IntArrayList()
+                    byScore[score].add(idx)
+                }
+
+                var exited = false
+                search@ for (i in ctx.movable) {
+                    reached[i].clear()
+                    if (pos[i] < 0) continue
+                    ctx.reach(i, pos[i], occ, reached[i])
+                    for (r in 0 until reached[i].size) for ((k, gate) in ctx.gatesFor[i].withIndex()) {
+                        if (!ctx.canExit(i, reached[i][r], k, occ)) continue
+                        if (ctx.innerOf[i] >= 0) { push(i, reached[i][r], gate.edge.ordinal); continue }
+                        push(i, reached[i][r], gate.edge.ordinal); exited = true; break@search
+                    }
+                }
+                if (!exited) for (i in ctx.movable) if (pos[i] >= 0) for (r in 1 until reached[i].size) push(i, reached[i][r], -1)
+                if (goal >= 0) return SearchOutcome(dragPlan(board, ctx, store, goal), expanded, exhausted = false)
+            }
+            val next = IntArrayList()
+            fill@ for (bucket in byScore) for (k in 0 until bucket.size) {
+                if (next.size >= width) break@fill
+                next.add(bucket[k])
+            }
+            layer = next
+        }
+        return SearchOutcome(null, expanded, exhausted = false)
+    }
+
+    /** Turns the drags leading to [end] into slides around the blocks in the way (see [StateStore.path]). */
+    private fun dragPlan(board: BoardState, ctx: Context, store: StateStore, end: Int): List<Move> {
+        val actual = ctx.initialPositions()
+        val parentPos = IntArray(ctx.n)
+        val out = ArrayList<Move>()
+        var now = board
+        for (node in store.chain(end)) {
+            store.read(store.parentOf(node), parentPos)
+            val m = store.moveOf(node)
+            val canon = m ushr 12
+            val edgeOrd = ((m ushr 8) and 0xF) - 1
+            val target = m and 0xFF
+            val phys = ctx.blocks.indices.first { ctx.groupOf[it] == ctx.groupOf[canon] && actual[it] == parentPos[canon] }
+            val id = ctx.blocks[phys].id
+            val from = actual[phys]
+            val moves = checkNotNull(Plans.route(now, id, target / ctx.cols - from / ctx.cols, target % ctx.cols - from % ctx.cols)) +
+                if (edgeOrd >= 0) listOf(Move(id, 0, 0, Edge.entries[edgeOrd])) else emptyList()
+            out += moves
+            now = moves.fold(now) { b, move -> b.apply(move) }
+            actual[phys] = target
+            if (edgeOrd >= 0) ctx.move(actual, phys, 0, 0, edgeOrd)
+        }
+        return out
+    }
+
     private companion object {
+        val DRAG_BEAM_WIDTHS = intArrayOf(40, 200, 800)
+
         /** Beam widths tried in order; each one is bounded by the best solution so far. */
         val BEAM_WIDTHS = intArrayOf(200, 800)
         const val LONG_SOLUTION = 40
@@ -576,6 +678,32 @@ class PuzzleSolver(
             }
         }
 
+        /** Collects every position block i can be dragged to from p (p itself first). */
+        fun reach(i: Int, p: Int, occ: IntArray, out: IntArrayList) {
+            if (++reachMark == Int.MAX_VALUE) { reachStamp.fill(0); reachMark = 1 }
+            out.add(p); reachStamp[p] = reachMark
+            var next = 0
+            while (next < out.size) {
+                val at = out[next++]
+                for (e in DIRS) {
+                    if (!blocks[i].constraint.allows(e[0], e[1])) continue
+                    val to = at + e[0] * cols + e[1]
+                    var ok = true
+                    for (j in offR[i].indices) {
+                        val r = at / cols + offR[i][j] + e[0]
+                        val c = at % cols + offC[i][j] + e[1]
+                        if (r < 0 || r >= rows || c < 0 || c >= cols) { ok = false; break }
+                        val o = occ[r * cols + c]
+                        if (o != -1 && o != i) { ok = false; break }
+                    }
+                    if (ok && reachStamp[to] != reachMark) { reachStamp[to] = reachMark; out.add(to) }
+                }
+            }
+        }
+
+        private val reachStamp = IntArray(rows * cols)
+        private var reachMark = 0
+
         /** True if block i at p can leave through its k-th gate ([gatesFor]) right now. */
         fun canExit(i: Int, p: Int, k: Int, occ: IntArray): Boolean {
             val sweep = sweepsOf(i, p)[k]
@@ -604,6 +732,12 @@ class PuzzleSolver(
         private var table = IntArray(1 shl 14) { -1 }
 
         fun g(idx: Int) = gArr[idx]
+        fun parentOf(idx: Int) = parent[idx]
+        fun moveOf(idx: Int) = move[idx]
+
+        /** Nodes from the first one after the root to [end]. */
+        fun chain(end: Int): List<Int> = generateSequence(end) { parent[it] }.takeWhile { parent[it] >= 0 }.toList().reversed()
+
         fun closed(idx: Int) = closedBits[idx]
         fun close(idx: Int) = closedBits.set(idx)
 
@@ -737,5 +871,6 @@ class PuzzleSolver(
         fun isEmpty() = s == 0
         fun add(v: Int) { if (s == a.size) a = a.copyOf(s * 2); a[s++] = v }
         fun removeLast(): Int = a[--s]
+        fun clear() { s = 0 }
     }
 }

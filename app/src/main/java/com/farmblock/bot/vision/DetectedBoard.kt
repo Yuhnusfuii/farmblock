@@ -29,25 +29,33 @@ data class DetectedBoard(
     val confidence: Float,
     val cellColors: List<List<BlockColor>> = emptyList(),
     val warnings: List<String> = emptyList(),
+    /** How much the board widens per pixel towards the bottom, relative to its width (perspective). */
+    val widening: Float = 0f,
 ) {
-    fun cellCenterX(c: Double): Float = (gridRect.left + c * cellWidth).toFloat()
-    fun cellCenterY(r: Double): Float = (gridRect.top + r * cellHeight).toFloat()
+    private fun scale(y: Float) = 1 + widening * (y - (boardRect.top + BoardDetector.EDGE_PIVOT * boardRect.height))
 
-    /** Screen-space center of a block (in its current position). */
-    fun blockCenter(block: Block): Pair<Float, Float> =
-        cellCenterX(block.centerC) to cellCenterY(block.centerR)
+    /**
+     * Where the point (r, c) of the board really is on the screen. The board is a tilted plane: lower rows are
+     * wider and taller. On the uniform grid drags ended up to 0.3 cell off, so blocks jammed at corners.
+     */
+    fun toScreen(r: Double, c: Double): Pair<Float, Float> {
+        val growth = scale(gridRect.bottom) / scale(gridRect.top)
+        val t = (r / boardState.rows).toFloat()
+        val y = gridRect.top + gridRect.height * t / (growth - (growth - 1) * t)
+        val x = boardRect.centerX + (gridRect.left + c.toFloat() * cellWidth - boardRect.centerX) * scale(y)
+        return x to y
+    }
 
     /**
      * Point to touch when dragging a block: center of the block cell closest to its centroid
      * (the centroid of an L/T/U shape may lie outside the block).
      */
-    fun grabPoint(block: Block): Pair<Float, Float> {
-        val cell = block.cells.minBy {
-            val dr = it.r + 0.5 - block.centerR
-            val dc = it.c + 0.5 - block.centerC
-            dr * dr + dc * dc
-        }
-        return cellCenterX(cell.c + 0.5) to cellCenterY(cell.r + 0.5)
+    fun grabPoint(block: Block): Pair<Float, Float> = grabCell(block).let { toScreen(it.r + 0.5, it.c + 0.5) }
+
+    private fun grabCell(block: Block) = block.cells.minBy {
+        val dr = it.r + 0.5 - block.centerR
+        val dc = it.c + 0.5 - block.centerC
+        dr * dr + dc * dc
     }
 
     /** Points of a single drag that plays [moves], all of which move [block] (now at its first position). */
@@ -63,13 +71,13 @@ data class DetectedBoard(
 
     /** Screen point just beyond the gate the block uses on [edge], aligned with its grab point, for exit drags. */
     fun exitPoint(block: Block, edge: Edge, overshootCells: Float = 1.5f): Pair<Float, Float> {
-        val (x, y) = grabPoint(block)
+        val cell = grabCell(block)
         val line = boardState.exitLine(block, edge)
         return when (edge) {
-            Edge.TOP -> x to gridRect.top + line * cellHeight - overshootCells * cellHeight
-            Edge.BOTTOM -> x to gridRect.top + (line + 1) * cellHeight + overshootCells * cellHeight
-            Edge.LEFT -> gridRect.left + line * cellWidth - overshootCells * cellWidth to y
-            Edge.RIGHT -> gridRect.left + (line + 1) * cellWidth + overshootCells * cellWidth to y
+            Edge.TOP -> toScreen(line - overshootCells.toDouble(), cell.c + 0.5)
+            Edge.BOTTOM -> toScreen(line + 1.0 + overshootCells, cell.c + 0.5)
+            Edge.LEFT -> toScreen(cell.r + 0.5, line - overshootCells.toDouble())
+            Edge.RIGHT -> toScreen(cell.r + 0.5, line + 1.0 + overshootCells)
         }
     }
 }

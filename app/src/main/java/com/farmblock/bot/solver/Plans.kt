@@ -32,6 +32,30 @@ object Plans {
             (1..length).all { k -> block.cells.all { free(Cell(it.r + dr * k, it.c + dc * k)) } }
     }
 
+    /** The fewest slides that bring block [id] to where it is ([dr], [dc]) cells from here, or null. */
+    fun route(board: BoardState, id: Int, dr: Int, dc: Int): List<Move>? {
+        val start = board.block(id) ?: return null
+        val others = board.blocks.filter { it.id != id }.flatMapTo(HashSet()) { it.cells }
+        val paths = LinkedHashMap<Cell, List<Move>>()
+        paths[Cell(0, 0)] = emptyList()
+        val queue = ArrayDeque(listOf(Cell(0, 0)))
+        while (queue.isNotEmpty()) {
+            val at = queue.removeFirst()
+            val path = paths.getValue(at)
+            if (at.r == dr && at.c == dc) return path
+            for (e in Edge.entries) {
+                if (!start.constraint.allows(e.dr, e.dc)) continue
+                var k = 1
+                while (start.cells.all { Cell(it.r + at.r + e.dr * k, it.c + at.c + e.dc * k).let { c -> board.inBounds(c) && c !in others } }) {
+                    val to = Cell(at.r + e.dr * k, at.c + e.dc * k)
+                    if (to !in paths) { paths[to] = path + Move(id, e.dr * k, e.dc * k); queue += to }
+                    k++
+                }
+            }
+        }
+        return null
+    }
+
     /** How many leading [moves] belong to the same block and can be played as one drag (an exit ends it). */
     fun strokeLength(moves: List<Move>): Int {
         var n = 0

@@ -149,7 +149,8 @@ These each fixed a real bug. Do not "simplify" them away.
 
 16. **Consecutive moves of one block are one drag** (`Plans.strokeLength`, still ONE `StrokeDescription`, see 1).
     `Plans.groupByBlock` reorders solutions for that. After 2 failed drags around a corner the bot goes back to one
-    drag per move. Not confirmed on a phone yet.
+    drag per move. Not confirmed on a phone yet. The engine's solver (`fewestDrags`) minimizes drags, not
+    slides (`dragBeam`: one step = a block goes anywhere it can reach): level 20 went from 43 to 24 drags.
 
 17. **Frozen blocks are `BlockColor.ICE`** (level 25, "Secret Block"): fixed, color hidden; the number on them falls
     when other blocks leave, at 0 an ordinary block appears. The bot doesn't read the number. `PuzzleSolver` treats
@@ -157,6 +158,18 @@ These each fixed a real bug. Do not "simplify" them away.
     `BotEngine` looks again when the ice breaks (not counted as a re-plan) or the plan ends. So `solved` does not
     mean the board ends up empty when `hasIce`, and `canEverExit` must ignore ice. `docs/level25_ice_restored.jpg` is
     a brightened popup screenshot with painted-in parts, NOT a clean one: replace it when a clean one is available.
+
+18. **Drag points come from `DetectedBoard.toScreen` (perspective), never from the uniform grid.** The uniform grid
+    is up to 0.3 cell off; in the simulation drags around corners then jam (level 20: 61 drags instead of 24).
+    A user saw blocks go back and forth on level 27; that was NOT reproduced, this is the likely cause together with
+    plans that needed 46 drags (now 28). `DragShape` lingers at corners. A drag that failed from the same board more than `MAX_SAME_FAILURES` times stops the bot
+    instead of looping.
+
+19. **`BoardDetector.detect` returns null below `MIN_CONFIDENCE`**: popups have a big frame too, and "time up"
+    (`docs/popup_time_up.jpg`) was read as a board. It contains buttons that cost money: never drag on it.
+
+`BotEngineTest` plays whole levels with the real engine on a simulated game (`BotEngine.Device`). Use it to
+reproduce loops and timing problems; its physics are an assumption, so it doesn't replace a phone.
 
 ## Release checklist
 
