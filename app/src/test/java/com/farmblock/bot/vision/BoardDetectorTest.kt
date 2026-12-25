@@ -150,6 +150,30 @@ class BoardDetectorTest {
         assertEquals(8 to 7, wrong.rows to wrong.cols)
     }
 
+    /**
+     * Regression for "No gate reachable for block #4 Purple": level 13 packs many touching blocks of the
+     * same color. Perspective shifts the real boundaries up to ~0.18 cell off the uniform grid, so seams
+     * were missed and the purple L, 1x1 and 1x2 became one 2x3 block.
+     */
+    @Test
+    fun separatesAllTouchingBlocksOnLevel13() {
+        val img = loadDoc("bug_level13_touching_blocks.jpg")
+        assumeTrue("phone screenshot not found", img != null)
+        val got = BoardDetector().detect(img!!, GridSpec.AUTO)!!.boardState
+        assertEquals("BY#PP\nBB.PP\nYY.PP\n#...#\nG..RR\nGG.RR\nGG#RR", got.toAscii())
+        fun cells(vararg rc: Int) = rc.map { Cell(it / 10, it % 10) }.toSet()
+        val expected = setOf(
+            cells(0), cells(1), cells(10, 11), cells(20, 21),                        // blue, yellow
+            cells(3, 4, 14), cells(13), cells(23, 24),                               // purple
+            cells(40, 50), cells(51), cells(60, 61),                                 // green
+            cells(43, 44), cells(53, 63), cells(54), cells(64),                      // red
+        )
+        assertEquals(expected, got.blocks.filter { !it.isFixed }.map { it.cells.toSet() }.toSet())
+        assertTrue(got.blocks.all { it.constraint == AxisConstraint.FREE })
+        val res = PuzzleSolver().solve(got)
+        assertTrue(res.message, res.solved)
+    }
+
     /** Auto grid size must survive a nearly empty board (Step/Auto pressed late in a level). */
     @Test
     fun autoGridWorksWithOneBlockLeft() {

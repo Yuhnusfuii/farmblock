@@ -91,10 +91,12 @@ These each fixed a real bug. Do not "simplify" them away.
    missed by a fixed white threshold, while a plain 2x2 block got a bogus `<->` → unsolvable → timeout.
    `BoardDetector.repairConstraints` drops an arrow that would make a block unable to ever exit.
 
-8. **`BoardDetector.hasSeam` accepts a shallow seam (~12% darker) but requires it along nearly the whole
-   shared boundary.** Why: touching dark-green blocks on a real phone differ by only ~20% at the seam; the old
-   "45% darker" rule merged them into one S-shaped block → unsolvable → timeout after a couple of moves.
-   Test: `docs/bug_level9_timeout_after_2_steps.jpg`.
+8. **`BoardDetector.hasSeam` looks for a shallow but STRAIGHT dark line in a wide band (±0.26 cell) around
+   the grid line.** It must be dark at the same offset on nearly every scan line. Why: seams between touching
+   same-colored blocks are only ~13-20% darker, and perspective shifts them up to ~0.18 cell off the uniform
+   grid; a deep-dip rule or a narrow band merges blocks → unsolvable. Per-line minima are not enough either:
+   the animal faces also contain dark pixels. Tests: `docs/bug_level9_timeout_after_2_steps.jpg`,
+   `docs/bug_level13_touching_blocks.jpg`.
 
 9. **Grid size defaults to `Auto`, and a manual size is only a preference** (`BoardDetector.detect` falls back
    to auto when it doesn't fit). During a level `BotEngine` pins the size with `detectExact`. Why: levels have

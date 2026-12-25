@@ -317,40 +317,51 @@ class BoardDetector(
         return blocks
     }
 
+    /** True when a dark seam separates two adjacent same-colored cells (= two different blocks). */
+    private fun hasSeam(img: PixelImage, grid: BoardRect, cellW: Float, cellH: Float, a: Cell, b: Cell): Boolean =
+        seamRatio(img, grid, cellW, cellH, a, b) < SEAM_MAX_REL_V
+
     /**
-     * True when a dark seam separates two adjacent same-colored cells (= two different blocks).
+     * Brightness of the darkest straight line running along the shared boundary of two adjacent cells,
+     * relative to the block body. ≈1 inside one block, ≤ ~0.86 between two touching blocks.
      *
-     * The seam between touching blocks can be shallow: on a real phone the bevel between two dark-green
-     * blocks is only ~20% darker than their bodies (V 84 vs 106). What sets it apart from a face drawn
-     * inside one block is that it runs along (almost) the whole shared boundary, so a small dip is enough
-     * but it must show up on nearly every scan line.
+     * The board is drawn in perspective, so a real boundary can be ~0.18 cell away from the uniform grid
+     * line; a wide band is searched. What tells a (shallow) seam from the faces drawn on the blocks is
+     * that it is a line: dark at the SAME offset on nearly every scan line across the boundary.
      */
-    private fun hasSeam(img: PixelImage, grid: BoardRect, cellW: Float, cellH: Float, a: Cell, b: Cell): Boolean {
+    internal fun seamRatio(img: PixelImage, grid: BoardRect, cellW: Float, cellH: Float, a: Cell, b: Cell): Float {
         val horizontalNeighbor = a.r == b.r
-        var seams = 0
-        for (line in 0 until SEAM_LINES) {
-            val t = 0.2f + 0.6f * line / (SEAM_LINES - 1)
-            // brightness at offset f (cell units) from the shared boundary
-            fun v(f: Float): Float {
-                val x: Float
-                val y: Float
-                if (horizontalNeighbor) {
-                    x = grid.left + (max(a.c, b.c) + f) * cellW
-                    y = grid.top + (a.r + t) * cellH
-                } else {
-                    x = grid.left + (a.c + t) * cellW
-                    y = grid.top + (max(a.r, b.r) + f) * cellH
-                }
-                return Hsv.of(img.get(x.roundToInt(), y.roundToInt())).v
+        // brightness at offset f from the boundary and position t along it (cell units)
+        fun v(f: Float, t: Float): Float {
+            val x: Float
+            val y: Float
+            if (horizontalNeighbor) {
+                x = grid.left + (max(a.c, b.c) + f) * cellW
+                y = grid.top + (a.r + t) * cellH
+            } else {
+                x = grid.left + (a.c + t) * cellW
+                y = grid.top + (max(a.r, b.r) + f) * cellH
             }
-            // darkness must be sustained over 3 samples (~0.04 cell): ignores 1-px compression fringes
-            val near = FloatArray(17) { v((it - 8) * 0.02f) }
-            val seam = (0..near.size - 3).minOf { max(near[it], max(near[it + 1], near[it + 2])) }
-            // darker side's typical body brightness (median ignores face details and highlights)
-            fun body(sign: Int) = (0..6).map { v(sign * (0.24f + it * 0.04f)) }.sorted()[3]
-            if (seam < min(body(-1), body(1)) * SEAM_MAX_REL_V) seams++
+            return Hsv.of(img.get(x.roundToInt(), y.roundToInt())).v
         }
-        return seams >= SEAM_LINES - 1
+        val ts = FloatArray(SEAM_LINES) { 0.2f + 0.6f * it / (SEAM_LINES - 1) }
+
+        // second brightest scan line per offset: dark only if all lines but one are dark there
+        val steps = (SEAM_SEARCH / SEAM_STEP).roundToInt()
+        val profile = FloatArray(2 * steps + 1) { k ->
+            FloatArray(SEAM_LINES) { v((k - steps) * SEAM_STEP, ts[it]) }.also { it.sort() }[SEAM_LINES - 2]
+        }
+        // sustained over 3 samples (~0.04 cell), so 1-px compression fringes don't count
+        val seam = (0..profile.size - 3).minOf { max(profile[it], max(profile[it + 1], profile[it + 2])) }
+
+        val body = ArrayList<Float>()
+        for (t in ts) for (k in 0..6) {
+            val f = SEAM_SEARCH + 0.04f * k
+            body += v(f, t)
+            body += v(-f, t)
+        }
+        body.sort()
+        return seam / max(body[body.size / 2], 0.01f)
     }
 
     /**
@@ -515,7 +526,9 @@ class BoardDetector(
 
         // seam between touching same-colored blocks
         private const val SEAM_LINES = 7
-        private const val SEAM_MAX_REL_V = 0.88f
+        private const val SEAM_MAX_REL_V = 0.93f    // phone screenshots: seams ≤ 0.88, block interiors ≥ 0.98
+        private const val SEAM_SEARCH = 0.26f       // how far from the grid line a boundary may be (cells)
+        private const val SEAM_STEP = 0.02f
 
         // arrow icon detection (sizes in cell units)
         private const val ARROW_MAX_S = 0.58f       // icon saturation never above this…
