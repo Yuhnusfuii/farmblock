@@ -96,6 +96,11 @@ These each fixed a real bug. Do not "simplify" them away.
    "45% darker" rule merged them into one S-shaped block → unsolvable → timeout after a couple of moves.
    Test: `docs/bug_level9_timeout_after_2_steps.jpg`.
 
+9. **Grid size defaults to `Auto`, and a manual size is only a preference** (`BoardDetector.detect` falls back
+   to auto when it doesn't fit). During a level `BotEngine` pins the size with `detectExact`. Why: levels have
+   different sizes; a `7x8` left over from level 9 made level 10 (6x6) fail with "No gate reachable".
+   Test: `docs/bug_level10_colors.jpg`.
+
 ## Release checklist
 
 1. Bump `versionCode` (+1) and `versionName` (`X.Y.Z`) in `app/build.gradle.kts`.

@@ -128,6 +128,51 @@ class BoardDetectorTest {
         assertTrue(res.message, res.solved)
     }
 
+    /**
+     * Regression for "No gate reachable for block #2 Orange…": level 10 is 6x6 but the grid setting was
+     * still 7x8 from level 9. A manual size that doesn't fit must give way to the auto-detected one.
+     */
+    @Test
+    fun wrongManualGridFallsBackToAuto() {
+        val level10 = loadDoc("bug_level10_colors.jpg")
+        assumeTrue("phone screenshot not found", level10 != null)
+        val auto = BoardDetector().detect(level10!!, GridSpec.AUTO)!!.boardState
+        assertEquals("RROOYY\nRROOYY\nPP..GG\nPP..GG\nPPBBCC\nPPBBCC", auto.toAscii())
+        assertEquals(8, auto.gates.size)
+        for (spec in listOf("7x8", "6x6")) {
+            assertEquals(spec, auto, BoardDetector().detect(level10, GridSpec.parse(spec))!!.boardState)
+        }
+        val res = PuzzleSolver().solve(auto)
+        assertTrue(res.message, res.solved)
+
+        val level9 = loadDoc("bug_level9_timeout_after_2_steps.jpg")!!
+        val wrong = BoardDetector().detect(level9, GridSpec(6, 6))!!.boardState
+        assertEquals(8 to 7, wrong.rows to wrong.cols)
+    }
+
+    /** Auto grid size must survive a nearly empty board (Step/Auto pressed late in a level). */
+    @Test
+    fun autoGridWorksWithOneBlockLeft() {
+        val img = loadDoc("bug_level10_colors.jpg")
+        assumeTrue("phone screenshot not found", img != null)
+        val d = BoardDetector().detect(img!!, GridSpec.AUTO)!!
+        val px = img.pixels.copyOf()
+        val w = (2 * d.cellWidth).toInt()
+        val h = (2 * d.cellHeight).toInt()
+        val x0 = d.gridRect.left.toInt()
+        val y0 = d.gridRect.top.toInt()
+        // copy the empty 2x2 floor in the middle (without the edges of its neighbors) over every other
+        // block except the red one
+        for (br in 0..2) for (bc in 0..2) if ((br to bc) != (0 to 0) && (br to bc) != (1 to 1)) {
+            for (y in 0 until h) for (x in 0 until w) {
+                px[(y0 + br * h + y) * img.width + x0 + bc * w + x] =
+                    img.get(x0 + w + x.coerceIn(8, w - 9), y0 + h + y.coerceIn(12, h - 13))
+            }
+        }
+        val got = BoardDetector().detect(PixelImage(img.width, img.height, px), GridSpec.AUTO)!!.boardState
+        assertEquals("RR....\nRR....\n......\n......\n......\n......", got.toAscii())
+    }
+
     @Test
     fun gateParsingOfGridSpec() {
         assertEquals(GridSpec(6, 6), GridSpec.parse("6x6"))

@@ -8,6 +8,7 @@ import com.farmblock.bot.solver.Move
 import com.farmblock.bot.solver.PuzzleSolver
 import com.farmblock.bot.vision.BoardDetector
 import com.farmblock.bot.vision.DetectedBoard
+import com.farmblock.bot.vision.PixelImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -79,14 +80,27 @@ class BotEngine(
     private fun service(): BotAccessibilityService =
         BotAccessibilityService.instance ?: throw IllegalStateException("Accessibility service is not enabled")
 
-    /** Captures the screen (with overlays hidden) and runs the detector. */
-    private suspend fun scan(): Scan {
+    /**
+     * Captures the screen (with overlays hidden) and runs the detector. With [playing] set, the grid size
+     * of that board is used: the size can't change mid-level, and auto-detection has less to go on once
+     * most blocks are gone.
+     */
+    private suspend fun scan(playing: BoardState? = null): Scan {
         val svc = service()
         ui.beforeCapture()
         val captured: Bitmap? = try { svc.capture() } finally { ui.afterCapture() }
         val bmp = captured ?: return Scan.NoScreenshot
         val detected = try {
-            withContext(Dispatchers.Default) { detector.detect(bmp, settings.gridSpec) }
+            withContext(Dispatchers.Default) {
+                val img = PixelImage.fromBitmap(bmp)
+                val next = remaining?.state
+                when {
+                    playing != null -> detector.detectExact(img, playing.rows, playing.cols)
+                    else -> next?.let { detector.detectExact(img, it.rows, it.cols) }
+                        ?.takeIf { it.boardState.sameCellColorsAs(next) }
+                        ?: detector.detect(img, settings.gridSpec)
+                }
+            }
         } finally {
             bmp.recycle()
         }
@@ -201,7 +215,7 @@ class BotEngine(
      */
     private suspend fun verify(before: BoardState, expected: BoardState): MoveResult {
         repeat(VERIFY_ATTEMPTS) { attempt ->
-            val now = (scan() as? Scan.Found)?.detected
+            val now = (scan(playing = expected) as? Scan.Found)?.detected
             when {
                 now != null && now.boardState.sameCellColorsAs(expected) -> return MoveResult.Matched
                 now != null && now.boardState.sameCellColorsAs(before) -> return MoveResult.Unchanged

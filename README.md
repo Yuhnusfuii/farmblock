@@ -7,7 +7,7 @@ Accessibility Service, controlled from a floating panel.
 Bot Android tự nhận diện bàn chơi Farm Block, tìm lời giải và tự kéo các khối ra đúng cổng màu.
 
 > ⚠ Reference level: `docs/reference_level9.jpg` (“Cấp độ 9”) is a **7 columns × 8 rows** grid, not 6×6.
-> Choose **Auto** or **7x8** in the grid-size setting for that level. Default is 6x6.
+> The grid size is detected automatically (**Auto**, default); a manual size that does not fit is ignored.
 
 ---
 
@@ -60,7 +60,7 @@ Both cards should show ✅.
 
 ## 4. Use / Sử dụng
 
-1. In **Settings / Cài đặt** pick the grid size (`6x6` default, `5x5`, `7x7`, `8x8`, `7x8`, `Auto`),
+1. In **Settings / Cài đặt** keep the grid size on `Auto` (default) or pick one (`6x6`, `5x5`, `7x7`, `8x8`, `7x8`),
    drag duration and step delay. (Slower values are more reliable with the game's animations.)
 2. *Optional:* **Test on screenshot / Thử trên ảnh chụp** → pick a screenshot of the game. The app shows
    the detected grid, block IDs, gates, the first move arrow and the full move list. Use this to pick the

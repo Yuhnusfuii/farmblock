@@ -47,12 +47,34 @@ class BoardDetector(
     private val frameRatio: Float = FRAME_RATIO,
 ) {
 
-    fun detect(bitmap: Bitmap, grid: GridSpec = GridSpec.DEFAULT): DetectedBoard? =
+    fun detect(bitmap: Bitmap, grid: GridSpec = GridSpec.AUTO): DetectedBoard? =
         detect(PixelImage.fromBitmap(bitmap), grid)
 
-    fun detect(img: PixelImage, grid: GridSpec = GridSpec.DEFAULT): DetectedBoard? {
+    /**
+     * A manual [grid] is only a preference: board sizes change from level to level, so when it clearly
+     * doesn't fit this board (stretched cells, blocks that match no gate) and the auto-detected size
+     * does, the auto size is used. See [detectExact] to force a size.
+     */
+    fun detect(img: PixelImage, grid: GridSpec = GridSpec.AUTO): DetectedBoard? {
         val outer = findBoardRect(img) ?: return null
-        val (rows, cols) = if (grid.isAuto) autoGrid(img, outer) else grid.rows to grid.cols
+        val (autoRows, autoCols) = autoGrid(img, outer)
+        if (grid.isAuto) return analyze(img, outer, autoRows, autoCols)
+        val manual = analyze(img, outer, grid.rows, grid.cols)
+        if (fits(manual) || (autoRows == grid.rows && autoCols == grid.cols)) return manual
+        val auto = analyze(img, outer, autoRows, autoCols)
+        if (!fits(auto)) return manual
+        return auto.copy(warnings = auto.warnings + "Grid setting $grid doesn't fit this board, using ${autoCols}x$autoRows")
+    }
+
+    /** Detects the board with a grid size that is already known (e.g. while a level is being played). */
+    fun detectExact(img: PixelImage, rows: Int, cols: Int): DetectedBoard? =
+        findBoardRect(img)?.let { analyze(img, it, rows, cols) }
+
+    private fun fits(d: DetectedBoard): Boolean =
+        min(d.cellWidth, d.cellHeight) / max(d.cellWidth, d.cellHeight) >= MIN_SQUARENESS &&
+            d.boardState.unexitableBlocks().isEmpty()
+
+    private fun analyze(img: PixelImage, outer: BoardRect, rows: Int, cols: Int): DetectedBoard {
         val cellW = outer.width / (cols + 2 * frameRatio)
         val cellH = outer.height / (rows + 2 * frameRatio)
         val gridRect = BoardRect(
@@ -175,12 +197,15 @@ class BoardDetector(
         var bx = -1
         var bLen = 0
         var s = -1
+        var lastCol = -100
+        val colTolerance = max(2, w / 200) // a thin greenish edge line must not cut the board in two
         for (x in 0 until w) {
             if (colFrac[x] >= 0.6f) {
-                if (s < 0) s = x
+                if (s < 0 || x - lastCol > colTolerance) s = x
+                lastCol = x
                 val len = x - s + 1
                 if (len > bLen) { bLen = len; bx = s }
-            } else s = -1
+            }
         }
         if (bLen < w * 0.4f) return null
         return BoardRect(bx.toFloat(), top.toFloat(), (bx + bLen).toFloat(), (bottom + 1).toFloat())
@@ -484,6 +509,9 @@ class BoardDetector(
         const val MIN_N = 4
         const val MAX_N = 10
         const val DEFAULT_N = 6
+
+        /** Correct grids measure ≥ 0.98; level 10 (6x6) read as 7x8 gives 0.87. */
+        private const val MIN_SQUARENESS = 0.93f
 
         // seam between touching same-colored blocks
         private const val SEAM_LINES = 7
