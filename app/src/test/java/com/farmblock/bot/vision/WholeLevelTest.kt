@@ -31,6 +31,7 @@ class WholeLevelTest {
             state = state.apply(move)
             val screen = render(img, start, state)
             val got = detector.follow(screen, start).boardState
+            assertTrue("$name: no ice in this level", !got.hasIce)
             assertTrue("$name after ${k + 1} $move, expected\n${state.toAscii()}\ngot\n${got.toAscii()}", got.sameCellColorsAs(state))
             if (k % 10 == 0) {
                 val full = detector.detectExact(screen, state.rows, state.cols)!!.boardState

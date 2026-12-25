@@ -559,7 +559,7 @@ class BoardDetector(
                     stack.addLast(Cell(nr, nc))
                 }
             }
-            val fixed = !color.isBlockColor // stone or wall
+            val fixed = !color.isBlockColor // stone, wall or ice
             val constraint = if (fixed || !arrows) AxisConstraint.FREE else detectArrow(img, grid, cellW, cellH, cells, color)
             blocks += Block(nextId++, color, cells.sortedWith(compareBy({ it.r }, { it.c })), constraint, fixed)
         }

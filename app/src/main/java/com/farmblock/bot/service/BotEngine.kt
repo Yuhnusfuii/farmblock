@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
 import com.farmblock.bot.BotSettings
+import com.farmblock.bot.solver.BlockColor
 import com.farmblock.bot.solver.BoardState
 import com.farmblock.bot.solver.Move
 import com.farmblock.bot.solver.Plans
@@ -272,6 +273,7 @@ class BotEngine(
                 ui.board(r.detected, r.detected.boardState, null)
                 ui.status(
                     if (r.detected.boardState.isSolved) "🎉 Done"
+                    else if (iceCells(r.detected.boardState) < iceCells(state)) "🧊 Băng vỡ, bấm Step tiếp / Ice broke, press Step again"
                     else "⚠ Board changed unexpectedly — press Step to re-plan"
                 )
             }
@@ -300,9 +302,14 @@ class BotEngine(
             coroutineContext.ensureActive()
             if (state.isSolved) { ui.board(detected, state, null); ui.status("🎉 Done ($done moves)"); return }
             if (idx >= moves.size) {
-                // Plan exhausted but the board isn't empty – shouldn't happen; re-plan from the screen.
+                // Only planned up to the ice (or something went wrong): see what the board looks like now.
+                // The ice may still be breaking, so give it a moment when nothing else is left to do.
                 if (++replans > maxReplans) { ui.status("⚠ Stopped after $maxReplans re-plans"); return }
-                plan = analyze() ?: return
+                var looks = 0
+                do {
+                    if (looks > 0) delay(ICE_WAIT_MS)
+                    plan = analyze() ?: return
+                } while (!plan.result.solved && plan.detected.boardState.hasIce && ++looks < ICE_LOOKS)
                 if (!plan.result.solved) return
                 detected = plan.detected; state = detected.boardState; moves = plan.result.moves; idx = 0
                 continue
@@ -344,9 +351,10 @@ class BotEngine(
                     val now = r.detected
                     if (now.boardState.isSolved) { ui.board(now, now.boardState, null); ui.status("🎉 Done ($done moves)"); return }
                     // A stripped outer layer is progress even if the inner block ended up somewhere else
+                    val thawed = iceCells(now.boardState) < iceCells(state)
                     val layerStripped = now.boardState.blocks.count { it.inner != null } < state.blocks.count { it.inner != null }
-                    if ((!layerStripped && ++replans > maxReplans) || ++totalReplans > MAX_TOTAL_REPLANS) { ui.status("⚠ Stopped after $maxReplans re-plans"); return }
-                    val resumed = withContext(Dispatchers.Default) {
+                    if ((!layerStripped && !thawed && ++replans > maxReplans) || ++totalReplans > MAX_TOTAL_REPLANS) { ui.status("⚠ Stopped after $maxReplans re-plans"); return }
+                    val resumed = if (thawed) null else withContext(Dispatchers.Default) {
                         Plans.resume(state, rest.toList()) { it.sameCellColorsAs(now.boardState) }
                     }
                     if (resumed != null) {
@@ -356,7 +364,7 @@ class BotEngine(
                         continue
                     }
                     Log.i(TAG, "unexpected board after $stroke, re-planning:\n${now.boardState.toAscii()}")
-                    ui.status("🔁 Board differs from plan — re-solving…")
+                    ui.status(if (thawed) "🧊 Băng vỡ, tính tiếp / Ice broke, planning on…" else "🔁 Board differs from plan — re-solving…")
                     plan = solve(now, quickSolver)
                     if (!plan.result.solved) return
                     detected = plan.detected; state = detected.boardState; moves = plan.result.moves; idx = 0
@@ -364,6 +372,8 @@ class BotEngine(
             }
         }
     }
+
+    private fun iceCells(b: BoardState): Int = b.blocks.filter { it.color == BlockColor.ICE }.sumOf { it.cells.size }
 
     private fun hasCorner(moves: List<Move>): Boolean = moves.zipWithNext().any { (a, b) ->
         val vertical = b.exitEdge?.isHorizontalEdge ?: (b.dr != 0)
@@ -373,6 +383,8 @@ class BotEngine(
     companion object {
         private const val TAG = "FarmBlockBot"
         private const val EXIT_EXTRA_DELAY_MS = 250L
+        private const val ICE_WAIT_MS = 700L
+        private const val ICE_LOOKS = 4
         private const val POLL_MS = 60L // plus the system's minimum interval between screenshots
         private const val STABLE_MS = 600L
         private const val VERIFY_TIMEOUT_MS = 3_500L

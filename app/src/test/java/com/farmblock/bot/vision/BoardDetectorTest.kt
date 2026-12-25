@@ -453,6 +453,33 @@ class BoardDetectorTest {
         assertTrue(res.message, res.solved)
     }
 
+    /**
+     * Level 25: frozen blocks. The only screenshot was taken behind a dark popup; the picture was brightened
+     * again and the parts under the popup were painted in, so only the ice, frame and visible blocks are real.
+     */
+    @Test
+    fun frozenBlocksAreDetected() {
+        val img = loadDoc("level25_ice_restored.jpg")
+        assumeTrue("screenshot not found", img != null)
+        for (width in listOf(img!!.width, 720, 1080, 1440)) {
+            val screen = if (width == img.width) img else resized(img, width)
+            val d = BoardDetector().detect(screen, GridSpec.AUTO)!!
+            val got = d.boardState
+            assertEquals("@$width", "II.gg\n....g\n.....\n..O..\nV.O..\nVV.II", got.toAscii())
+            assertTrue(got.hasIce && got.blocks.filter { it.color == BlockColor.ICE }.all { it.isFixed })
+            assertEquals(
+                setOf(
+                    Gate(Edge.TOP, 0, 2, BlockColor.BLUE), Gate(Edge.TOP, 2, 1, BlockColor.ORANGE), Gate(Edge.TOP, 3, 2, BlockColor.PURPLE),
+                    Gate(Edge.BOTTOM, 0, 2, BlockColor.LIGHT_GREEN), Gate(Edge.BOTTOM, 2, 1, BlockColor.ORANGE), Gate(Edge.BOTTOM, 3, 2, BlockColor.YELLOW),
+                ),
+                got.gates.toSet(),
+            )
+            val res = PuzzleSolver().solve(got)
+            assertTrue(res.message, res.solved)
+            assertEquals("all visible blocks leave", 3, res.moves.count { it.isExit })
+        }
+    }
+
     @Test
     fun gateParsingOfGridSpec() {
         assertEquals(GridSpec(6, 6), GridSpec.parse("6x6"))

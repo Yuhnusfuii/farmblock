@@ -102,8 +102,49 @@ class PuzzleSolver(
             return Result(false, emptyList(), 0, 0, "No gate reachable for block $desc")
         }
 
-        val ctx = Context(board)
         val deadline = start + timeoutMs
+        return if (board.hasIce) solveAroundIce(board, start, deadline, shouldStop)
+        else run(board, Context(board), start, deadline, shouldStop)
+    }
+
+    /**
+     * Frozen blocks ([BlockColor.ICE]) hide their color and thaw when other blocks leave, so what comes after
+     * that can't be planned. The result is a plan that gets out every block that can leave while the ice is an
+     * obstacle ([Result.solved] is true if that is at least one); the caller looks at the board again when the
+     * ice breaks or the plan ends. This can't lead into a dead end: a missing block never restricts the others.
+     */
+    private fun solveAroundIce(board: BoardState, start: Long, deadline: Long, shouldStop: () -> Boolean): Result {
+        val moves = ArrayList<Move>()
+        var explored = 0
+        var now = board
+        // usually all of them can leave…
+        val all = Context(now).exitable()
+        if (all.isNotEmpty()) {
+            val limit = minOf(deadline, System.currentTimeMillis() + ICE_ATTEMPT_MS)
+            val r = run(now, Context(now, all.toSet()), start, limit, shouldStop)
+            explored += r.statesExplored
+            if (r.solved) return r.copy(message = "Solved up to the ice", optimal = false)
+        }
+        // …if not, one after the other
+        search@ while (System.currentTimeMillis() < deadline && !shouldStop()) {
+            for (target in Context(now).exitable()) {
+                val limit = minOf(deadline, System.currentTimeMillis() + ICE_ATTEMPT_MS)
+                val r = run(now, Context(now, setOf(target)), start, limit, shouldStop)
+                explored += r.statesExplored
+                if (!r.solved) continue
+                moves += r.moves
+                now = r.moves.fold(now) { b, m -> b.apply(m) }
+                continue@search
+            }
+            break
+        }
+        val ms = System.currentTimeMillis() - start
+        return if (moves.isEmpty()) Result(false, moves, explored, ms, "Không khối nào ra được khi còn băng / No block can leave while others are frozen")
+        else Result(true, compact(Plans.groupByBlock(board, compact(moves))), explored, ms, "Solved up to the ice")
+    }
+
+    /** Both search phases on [ctx], which knows the blocks that have to leave. */
+    private fun run(board: BoardState, ctx: Context, start: Long, deadline: Long, shouldStop: () -> Boolean): Result {
 
         // ---- phase 1: fast weighted A*
         val first = search(ctx, gWeight = 1, hWeight = 5, informed = true, budget = maxStates, deadline = deadline, shouldStop = shouldStop)
@@ -318,6 +359,7 @@ class PuzzleSolver(
         /** Beam widths tried in order; each one is bounded by the best solution so far. */
         val BEAM_WIDTHS = intArrayOf(200, 800)
         const val LONG_SOLUTION = 40
+        const val ICE_ATTEMPT_MS = 4_000L
     }
 
     // ---------------------------------------------------------------- move encoding
@@ -332,7 +374,7 @@ class PuzzleSolver(
      * The inner layer of a two-layer block is an extra block (same id) whose position is [HIDDEN] until the
      * outer layer has exited.
      */
-    private class Context(board: BoardState) {
+    private class Context(board: BoardState, targets: Set<Int>? = null) {
         val rows = board.rows
         val cols = board.cols
         private val layered = board.blocks.indices.filter { board.blocks[it].inner != null }
@@ -359,6 +401,13 @@ class PuzzleSolver(
         }
         val movable: IntArray = blocks.indices.filter { !blocks[it].isFixed }.toIntArray()
 
+        /** Blocks that have to leave: all movable ones unless only some targets are wanted. */
+        private val goals: IntArray = if (targets == null) movable else movable.filter { it in targets }.toIntArray()
+
+        /** Blocks that could leave if only walls, stones and ice were on the board, nearest first. */
+        fun exitable(): List<Int> = movable.filter { exitDist[it][blocks[it].minR * cols + blocks[it].minC] != UNREACHABLE }
+            .sortedBy { exitDist[it][blocks[it].minR * cols + blocks[it].minC] }
+
         /** group id per block; blocks in the same group are interchangeable. */
         val groupOf = IntArray(n)
         val groups: List<IntArray>
@@ -368,7 +417,7 @@ class PuzzleSolver(
             val map = blocks.indices.groupBy { i ->
                 listOf(blocks[i].color, blocks[i].constraint, blocks[i].isFixed, blocks[i].normalizedShape(),
                     // both parts of a two-layer block belong together: never interchangeable
-                    if (isInner[i] || innerOf[i] >= 0) i else -1)
+                    if (isInner[i] || innerOf[i] >= 0) i else -1, i in goals)
             }
             map.values.forEachIndexed { gi, members -> members.forEach { groupOf[it] = gi } }
             groups = map.values.filter { it.size > 1 }.map { it.toIntArray() }
@@ -428,7 +477,7 @@ class PuzzleSolver(
 
         fun remaining(pos: IntArray): Int {
             var c = 0
-            for (i in movable) if (pos[i] != -1) c++
+            for (i in goals) if (pos[i] != -1) c++
             return c
         }
 
@@ -436,7 +485,7 @@ class PuzzleSolver(
         fun h(pos: IntArray, informed: Boolean): Int {
             var h = 0
             val occ = if (informed) occupancy(pos, scratchOcc) else null
-            for (i in movable) {
+            for (i in goals) {
                 val p = pos[i]
                 if (p == HIDDEN) h += if (informed) 2 else 1 // will need its own exit, and usually a slide
                 if (p < 0) continue

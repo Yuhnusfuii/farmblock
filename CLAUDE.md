@@ -151,6 +151,13 @@ These each fixed a real bug. Do not "simplify" them away.
     `Plans.groupByBlock` reorders solutions for that. After 2 failed drags around a corner the bot goes back to one
     drag per move. Not confirmed on a phone yet.
 
+17. **Frozen blocks are `BlockColor.ICE`** (level 25, "Secret Block"): fixed, color hidden; the number on them falls
+    when other blocks leave, at 0 an ordinary block appears. The bot doesn't read the number. `PuzzleSolver` treats
+    ice as an obstacle and plans every exit possible around it ("Solved up to the ice", `solveAroundIce`);
+    `BotEngine` looks again when the ice breaks (not counted as a re-plan) or the plan ends. So `solved` does not
+    mean the board ends up empty when `hasIce`, and `canEverExit` must ignore ice. `docs/level25_ice_restored.jpg` is
+    a brightened popup screenshot with painted-in parts, NOT a clean one: replace it when a clean one is available.
+
 ## Release checklist
 
 1. Bump `versionCode` (+1) and `versionName` (`X.Y.Z`) in `app/build.gradle.kts`.

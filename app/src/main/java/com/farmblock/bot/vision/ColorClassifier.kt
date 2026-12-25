@@ -15,6 +15,8 @@ object ColorClassifier {
         val s = c.s
         val v = c.v
         if (v < 0.20f) return null                       // outlines / deep shadow
+        // ice, measured H 180-195, S 0.13-0.58, V ≥ 0.95; cyan blocks are H ~167, light blue ones H ~209
+        if (h in 175f..200f && s in 0.12f..0.62f && v >= 0.9f) return BlockColor.ICE
         if (s < 0.15f) return if (v in 0.35f..0.85f) BlockColor.GRAY_STONE else null // white icons, gray
         if (s < 0.47f && h in 185f..250f && v in 0.35f..0.92f) return BlockColor.GRAY_STONE // blue-gray studs
         if (s < 0.30f) return null

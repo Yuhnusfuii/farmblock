@@ -15,11 +15,17 @@ enum class BlockColor(val label: String, val argb: Int) {
     GRAY_STONE("GrayStone", 0xFF8A9BB0.toInt()),
     EMPTY_BROWN("EmptyBrown", 0xFF7E5134.toInt()),
 
+    /**
+     * A frozen block ("secret block", level 25): it can't move and its color is hidden. The number on it falls
+     * when other blocks leave; at 0 the ice breaks and an ordinary block appears. Fixed until then.
+     */
+    ICE("Ice", 0xFF9FE8FA.toInt()),
+
     /** A cell of the bounding grid that is not part of the board (notch in the frame). Always fixed. */
     WALL("Wall", 0xFF4A3226.toInt());
 
     /** True for colors that represent a real, colored (exit-able) block. */
-    val isBlockColor: Boolean get() = this != GRAY_STONE && this != EMPTY_BROWN && this != WALL
+    val isBlockColor: Boolean get() = this != GRAY_STONE && this != EMPTY_BROWN && this != WALL && this != ICE
 }
 
 /** Movement restriction of a block. `<->` arrow blocks are [HORIZONTAL]. */
@@ -139,8 +145,10 @@ data class BoardState(
 ) {
     fun block(id: Int): Block? = blocks.firstOrNull { it.id == id }
 
-    /** Puzzle is solved when every non-fixed block has left the board. */
-    val isSolved: Boolean get() = blocks.none { !it.isFixed }
+    /** Puzzle is solved when every non-fixed block has left the board and nothing is frozen any more. */
+    val isSolved: Boolean get() = blocks.none { !it.isFixed || it.color == BlockColor.ICE }
+
+    val hasIce: Boolean get() = blocks.any { it.color == BlockColor.ICE }
 
     fun inBounds(cell: Cell): Boolean = cell.r in 0 until rows && cell.c in 0 until cols
 
@@ -213,7 +221,8 @@ data class BoardState(
 
     /**
      * True if [block] could ever leave through some gate of this board, judged by its color, shape,
-     * [AxisConstraint] and the cells that never become free (walls, stones); movable blocks are ignored.
+     * [AxisConstraint] and the cells that never become free (walls, stones); movable and frozen blocks are
+     * ignored.
      * A movable block for which this is false makes the level unsolvable – in a real level that means
      * the board was misdetected.
      */
@@ -221,7 +230,7 @@ data class BoardState(
         canExitAs(block) && (block.inner == null || canExitAs(block.copy(color = block.inner)))
 
     private fun canExitAs(block: Block): Boolean {
-        val fixed = blocks.filter { it.isFixed && it.id != block.id }.flatMapTo(HashSet()) { it.cells }
+        val fixed = blocks.filter { it.isFixed && it.color != BlockColor.ICE && it.id != block.id }.flatMapTo(HashSet()) { it.cells }
         return exitDistances(rows, cols, block, gates, fixed)[block.minR * cols + block.minC] != UNREACHABLE
     }
 
@@ -255,6 +264,7 @@ data class BoardState(
         for (b in blocks) {
             val ch = when {
                 b.color == BlockColor.WALL -> 'X'
+                b.color == BlockColor.ICE -> 'I'
                 b.isFixed -> '#'
                 b.color == BlockColor.DARK_GREEN -> 'G'
                 b.color == BlockColor.LIGHT_GREEN -> 'g'

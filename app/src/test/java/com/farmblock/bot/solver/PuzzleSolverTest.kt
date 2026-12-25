@@ -499,4 +499,91 @@ class PuzzleSolverTest {
         }
         assertTrue("only $solvable solvable, $inner with inner gates", solvable >= 40 && inner >= 25)
     }
+
+    // ---------------------------------------------------------------- frozen blocks
+
+    @Test
+    fun iceIsNeitherSolvedNorHopeless() {
+        val ice = Block(2, ICE, rect(0, 1, 3, 1), isFixed = true)
+        val gates = listOf(Gate(Edge.RIGHT, 0, 3, RED))
+        assertFalse(BoardState(3, 3, listOf(ice), gates).isSolved)
+        assertFalse(solver.solve(BoardState(3, 3, listOf(ice), gates)).solved)
+        // the ice in the way will break some time, so the red block isn't "without a reachable gate"
+        val blocked = BoardState(3, 3, listOf(Block(1, RED, listOf(Cell(1, 0))), ice), gates)
+        assertTrue(blocked.unexitableBlocks().isEmpty())
+        assertFalse(solver.solve(blocked).solved)
+        val res = solver.solve(blocked.copy(gates = gates + Gate(Edge.TOP, 0, 1, RED)))
+        assertEquals(listOf(Move(1, 0, 0, Edge.TOP)), res.moves)
+    }
+
+    /** With ice as an obstacle the plan must get out as many blocks as any sequence of moves could. */
+    @Test
+    fun asManyBlocksAsPossibleLeaveAroundTheIce() {
+        val rnd = java.util.Random(25)
+        val colors = listOf(RED, BLUE, YELLOW)
+        val shapes = listOf(rect(0, 0, 1, 1), rect(0, 0, 1, 2), rect(0, 0, 2, 1))
+        var partial = 0
+        var full = 0
+        repeat(300) {
+            val used = HashSet<Cell>()
+            val blocks = ArrayList<Block>()
+            for (id in 1..5) {
+                val dr = rnd.nextInt(4)
+                val dc = rnd.nextInt(4)
+                val cells = shapes[rnd.nextInt(3)].map { Cell(it.r + dr, it.c + dc) }
+                if (cells.any { it.r > 3 || it.c > 3 || it in used }) continue
+                used += cells
+                blocks += if (id <= 2) Block(id, ICE, cells, isFixed = true) else Block(id, colors[rnd.nextInt(3)], cells)
+            }
+            val gates = colors.mapIndexed { i, c -> Gate(Edge.entries[(i + it) % 4], rnd.nextInt(3), 2, c) }
+            val board = BoardState(4, 4, blocks, gates)
+            val movable = blocks.count { !it.isFixed }
+            if (movable == 0) return@repeat
+            assertTrue(board.unexitableBlocks().isEmpty())
+            val seen = hashSetOf(board)
+            var layer = listOf(board)
+            while (layer.isNotEmpty()) layer = layer.flatMap { b -> solver.legalMoves(b).map { b.apply(it) } }.filter { seen.add(it) }
+            val most = movable - seen.minOf { b -> b.blocks.count { !it.isFixed } }
+            val res = solver.solve(board)
+            assertEquals(board.toString(), most > 0, res.solved)
+            replay(board, res.moves)
+            assertEquals(board.toString(), most, res.moves.count { it.isExit })
+            if (most == movable) full++ else if (most > 0) partial++
+        }
+        assertTrue("$full full, $partial partial", full >= 50 && partial >= 15)
+    }
+
+    /** Level 25 played to the end the way the bot does it: solve, play until the ice breaks, solve again. */
+    @Test
+    fun level25WithBreakingIce() {
+        val g = LIGHT_GREEN
+        var board = BoardState(
+            6, 5,
+            listOf(
+                Block(1, ICE, rect(0, 0, 1, 2), isFixed = true), Block(2, g, listOf(Cell(0, 3), Cell(0, 4), Cell(1, 4))),
+                Block(3, ORANGE, rect(3, 2, 2, 1)), Block(4, PURPLE, listOf(Cell(4, 0), Cell(5, 0), Cell(5, 1))),
+                Block(5, ICE, rect(5, 3, 1, 2), isFixed = true),
+            ),
+            listOf(
+                Gate(Edge.TOP, 0, 2, BLUE), Gate(Edge.TOP, 2, 1, ORANGE), Gate(Edge.TOP, 3, 2, PURPLE),
+                Gate(Edge.BOTTOM, 0, 2, g), Gate(Edge.BOTTOM, 2, 1, ORANGE), Gate(Edge.BOTTOM, 3, 2, YELLOW),
+            ),
+        )
+        val ice = mutableMapOf(1 to 3, 5 to 2) // block to blocks that still have to leave
+        val hidden = mapOf(1 to YELLOW, 5 to BLUE)
+        var rounds = 0
+        while (!board.isSolved) {
+            assertTrue(++rounds < 10)
+            val res = solver.solve(board)
+            assertTrue(res.message, res.solved)
+            for (m in res.moves) {
+                board = replay(board, listOf(m))
+                if (!m.isExit) continue
+                for (id in ice.keys) ice[id] = ice.getValue(id) - 1
+                val broken = ice.filterValues { it == 0 }.keys
+                board = board.copy(blocks = board.blocks.map { if (it.id in broken) it.copy(color = hidden.getValue(it.id), isFixed = false) else it })
+                if (broken.isNotEmpty()) break
+            }
+        }
+    }
 }
