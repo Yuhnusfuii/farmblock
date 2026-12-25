@@ -249,7 +249,7 @@ class OverlayService : Service(), BotEngine.Ui {
         if (area != null && !settings.debugOverlay && !panelCovers(area)) return@withContext
         debugView?.alpha = 0f
         panel?.alpha = 0f
-        delay(120) // let the compositor drop our windows from the next frame
+        delay(60) // let the compositor drop our windows from the next frame
     }
 
     private fun panelCovers(area: BoardRect): Boolean {

@@ -176,6 +176,11 @@ These each fixed a real bug. Do not "simplify" them away.
 21. **With ice on the board, plan quickly** (`solveAroundIce`: partial `dragBeam`, stops when it finds nothing
     better): the first ice breaks after a few exits and everything is planned again. The full search took 20 s.
 
+22. **Timing defaults are tuned for timed levels (`BotSettings` `drag_ms_v2` = 250 ms, `delay_ms_v2` = 150 ms,
+    `DragShape.PX_PER_MS` = 2.4, `BotEngine` `EXIT_EXTRA_DELAY_MS` = 120 ms, `STABLE_MS` = 400 ms,
+    `OverlayService` capture hide delay = 60 ms).** `verify()` already handles mid-animation frames by polling,
+    so long pre-capture sleeps only waste timer budget; failed drags automatically retry at 1.4x/1.7x.
+
 `BotEngineTest` plays whole levels with the real engine on a simulated game (`BotEngine.Device`). Use it to
 reproduce loops and timing problems; its physics are an assumption, so it doesn't replace a phone.
 

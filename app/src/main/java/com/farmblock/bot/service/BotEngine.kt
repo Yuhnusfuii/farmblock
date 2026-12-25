@@ -86,10 +86,10 @@ class BotEngine(
     }
 
     private val detector = BoardDetector()
-    private val solver = PuzzleSolver(fewestDrags = true, improveMs = 3_000)
+    private val solver = PuzzleSolver(fewestDrags = true, improveMs = 1_200)
 
     /** For re-planning in the middle of a level: the clock is running, so a good enough plan soon is better. */
-    private val quickSolver = PuzzleSolver(fewestDrags = true, improveMs = 1_000)
+    private val quickSolver = PuzzleSolver(fewestDrags = true, improveMs = 500)
 
     /** Drags around a corner that went wrong in a row; after [MAX_CORNER_FAILURES] every move gets its own drag. */
     private var cornerFailures = 0
@@ -402,11 +402,11 @@ class BotEngine(
 
     companion object {
         private const val TAG = "FarmBlockBot"
-        private const val EXIT_EXTRA_DELAY_MS = 250L
-        private const val ICE_WAIT_MS = 700L
+        private const val EXIT_EXTRA_DELAY_MS = 120L
+        private const val ICE_WAIT_MS = 450L
         private const val ICE_LOOKS = 4
         private const val POLL_MS = 60L // plus the system's minimum interval between screenshots
-        private const val STABLE_MS = 600L
+        private const val STABLE_MS = 400L
         private const val VERIFY_TIMEOUT_MS = 3_500L
         private const val MAX_CORNER_FAILURES = 2
         private const val MAX_TOTAL_REPLANS = 30

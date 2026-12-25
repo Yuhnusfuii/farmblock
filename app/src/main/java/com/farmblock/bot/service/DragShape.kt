@@ -6,11 +6,11 @@ import kotlin.math.max
 /** The exact line a finger follows for one drag, at constant speed over [durationMs]. Pure Kotlin for tests. */
 class DragShape(val line: List<Pair<Float, Float>>, val durationMs: Long) {
     companion object {
-        private const val PX_PER_MS = 1.5
+        private const val PX_PER_MS = 2.4
         private const val CORNER_WIGGLE_PX = 4f
-        private const val CORNER_WIGGLES = 15 // 120 px of path ≈ 80 ms
-        private const val MIN_DRAG_MS = 250L
-        private const val MAX_DRAG_MS = 1100L
+        private const val CORNER_WIGGLES = 10 // 80 px of path ≈ 33 ms
+        private const val MIN_DRAG_MS = 180L
+        private const val MAX_DRAG_MS = 900L
 
         /**
          * Straight legs between [points], stretched in time so the finger never outruns the game's touch
