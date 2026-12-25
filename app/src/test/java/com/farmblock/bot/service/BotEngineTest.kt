@@ -33,7 +33,25 @@ class BotEngineTest {
         private var clock = 0L
         private var lastShot = -1000L
         var drags = 0
-        /** Frozen level: a popup covers the board from this time on. */
+        /** Frozen blocks: how many others still have to leave, and what is inside. */
+        val ice = HashMap<Int, Int>()
+        val hidden = HashMap<Int, com.farmblock.bot.solver.BlockColor>()
+
+        fun freeze(blocks: List<Block>, counts: List<Int>, colors: List<com.farmblock.bot.solver.BlockColor>) {
+            board = board.copy(blocks = board.blocks.filter { it.color != com.farmblock.bot.solver.BlockColor.ICE } + blocks)
+            blocks.forEachIndexed { k, b -> ice[b.id] = counts[k]; hidden[b.id] = colors[k] }
+            shown = board
+            previous = board
+        }
+
+        private fun oneLeft() {
+            for (id in ice.keys.toList()) if (ice.merge(id, -1, Int::plus) == 0) {
+                board = board.copy(blocks = board.blocks.map { if (it.id == id) it.copy(color = hidden.getValue(id), isFixed = false) else it })
+                ice -= id
+            }
+        }
+
+        /** A popup covers the board from this time on. */
         var popup: PixelImage? = null
         var popupAt = Long.MAX_VALUE
 
@@ -120,6 +138,7 @@ class BotEngineTest {
                 val out = Edge.entries.firstOrNull { e -> (goalR - dr) * e.dr + (goalC - dc) * e.dc > 0.4 && leaves(e) }
                 if (out != null) {
                     board = board.apply(Move(b.id, dr.roundToInt(), dc.roundToInt())).let { it.apply(Move(b.id, 0, 0, out)) }
+                    oneLeft()
                     return
                 }
             }
@@ -171,6 +190,25 @@ class BotEngineTest {
     @Test fun winsLevel23() = assertWins("bug_level23_diamond_board")
     @Test fun winsLevel24() = assertWins("bug_level24_notch_top")
     @Test fun winsLevel27() = assertWins("bug_level27_wide_gates")
+
+    /** Level 30: the largest board so far with ice that breaks after 1, 2 and 15 exits (colors inside made up,
+     * but the two L shapes only fit through the light blue and purple gates). */
+    @Test
+    fun winsLevel30WhileTheIceBreaks() {
+        val ice = com.farmblock.bot.solver.BlockColor.ICE
+        fun cells(vararg rc: Int) = rc.map { com.farmblock.bot.solver.Cell(it / 10, it % 10) }
+        val frozen = listOf(
+            Block(101, ice, cells(23, 24, 33, 34), isFixed = true), Block(102, ice, cells(43, 51, 52, 53), isFixed = true),
+            Block(103, ice, cells(64, 65, 66, 74), isFixed = true),
+        )
+        val c = com.farmblock.bot.solver.BlockColor.entries.associateBy { it.name }
+        for (colors in listOf(listOf("RED", "LIGHT_BLUE", "PURPLE"), listOf("YELLOW", "LIGHT_BLUE", "PURPLE"))) {
+            val began = System.nanoTime()
+            val (game, log) = play("bug_level30_big_ice_board") { it.freeze(frozen, listOf(15, 1, 2), colors.map(c::getValue)) }
+            println("SIM30 $colors real ${(System.nanoTime() - began) / 1_000_000_000} s; " + log.lines.filter { "🧊" in it || "🔁" in it || "ms)" in it || "❌" in it }.joinToString(" / "))
+            assertTrue(log.lines.takeLast(10).joinToString("\n") + "\n" + game.board.toAscii(), game.board.isSolved)
+        }
+    }
 
     @Test
     fun winsInSpiteOfMissedAndInaccurateDrags() {

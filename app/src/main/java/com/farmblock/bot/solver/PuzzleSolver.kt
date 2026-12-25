@@ -119,23 +119,29 @@ class PuzzleSolver(
         val moves = ArrayList<Move>()
         var explored = 0
         var now = board
-        // usually all of them can leave…
+        fun play(plan: List<Move>) { moves += plan; now = plan.fold(now) { b, m -> b.apply(m) } }
+
+        // Get out as many as possible quickly. The first ice usually breaks after a few exits and then
+        // everything is planned again, so a long search for the best plan would be wasted (level 30: 20 s).
         val all = Context(now).exitable()
         if (all.isNotEmpty()) {
-            val limit = minOf(deadline, System.currentTimeMillis() + ICE_ATTEMPT_MS)
-            val r = run(now, Context(now, all.toSet()), start, limit, shouldStop)
-            explored += r.statesExplored
-            if (r.solved) return r.copy(message = "Solved up to the ice", optimal = false)
+            val ctx = Context(now, all.toSet())
+            for (width in ICE_BEAM_WIDTHS) {
+                val limit = minOf(deadline, System.currentTimeMillis() + ICE_BEAM_MS)
+                val r = dragBeam(now, ctx, width, NO_BOUND, limit, shouldStop, partial = true)
+                explored += r.expanded
+                if (r.moves != null) { play(r.moves); break }
+            }
         }
-        // …if not, one after the other
-        search@ while (System.currentTimeMillis() < deadline && !shouldStop()) {
+        // the beam can miss some: try the rest one by one, briefly if there is already something to do
+        val patience = if (moves.isEmpty()) deadline else minOf(deadline, System.currentTimeMillis() + ICE_EXTRA_MS)
+        search@ while (System.currentTimeMillis() < patience && !shouldStop()) {
             for (target in Context(now).exitable()) {
-                val limit = minOf(deadline, System.currentTimeMillis() + ICE_ATTEMPT_MS)
-                val r = run(now, Context(now, setOf(target)), start, limit, shouldStop)
-                explored += r.statesExplored
-                if (!r.solved) continue
-                moves += r.moves
-                now = r.moves.fold(now) { b, m -> b.apply(m) }
+                val limit = minOf(patience, System.currentTimeMillis() + ICE_ATTEMPT_MS)
+                val r = search(Context(now, setOf(target)), 1, 5, true, maxStates, limit, shouldStop)
+                explored += r.expanded
+                if (r.moves == null) continue
+                play(r.moves)
                 continue@search
             }
             break
@@ -370,8 +376,11 @@ class PuzzleSolver(
     /**
      * Like [beam], but one step is a whole drag: a block goes to any cell it can reach, and out if there is a
      * gate. [bound] and the layers count drags. If a block can leave for good, that is the only step tried.
+     * With [partial] the way to the state with the fewest blocks is returned when not all of them get out.
      */
-    private fun dragBeam(board: BoardState, ctx: Context, width: Int, bound: Int, deadline: Long, shouldStop: () -> Boolean): SearchOutcome {
+    private fun dragBeam(
+        board: BoardState, ctx: Context, width: Int, bound: Int, deadline: Long, shouldStop: () -> Boolean, partial: Boolean = false,
+    ): SearchOutcome {
         val store = StateStore(ctx.n)
         val init = ctx.initialPositions()
         ctx.canonicalize(init)
@@ -380,14 +389,24 @@ class PuzzleSolver(
         val tmp = IntArray(ctx.n)
         val reached = Array(ctx.n) { IntArrayList() }
         var expanded = 0
+        var fewest = ctx.remaining(init)
+        var bestNode = -1
+        val began = System.currentTimeMillis()
+        var bestAt = began
+        fun giveUp() = SearchOutcome(if (partial && bestNode >= 0) dragPlan(board, ctx, store, bestNode) else null, expanded, exhausted = false)
         var g = 0
         while (!layer.isEmpty() && g + 1 < bound) {
             g++
             val byScore = ArrayList<IntArrayList>()
             var goal = -1
             for (l in 0 until layer.size) {
+                if (partial && bestNode >= 0 && (expanded and 0x3F) == 0) {
+                    // nothing better for as long as it took to get here: play what there is
+                    val now = System.currentTimeMillis()
+                    if (now - bestAt > maxOf(ICE_IDLE_MS, bestAt - began)) return giveUp()
+                }
                 if ((++expanded and 0x3F) == 0 && (System.currentTimeMillis() > deadline || shouldStop())) {
-                    return SearchOutcome(null, expanded, exhausted = false)
+                    return giveUp()
                 }
                 val node = layer[l]
                 store.read(node, pos)
@@ -400,7 +419,9 @@ class PuzzleSolver(
                     ctx.canonicalize(tmp)
                     if (store.find(tmp) >= 0 || g + ctx.remaining(tmp) >= bound) return
                     val idx = store.insert(tmp, node, (i shl 12) or ((edgeOrd + 1) shl 8) or p, g)
-                    if (ctx.remaining(tmp) == 0) { goal = idx; return }
+                    val left = ctx.remaining(tmp)
+                    if (left == 0) { goal = idx; return }
+                    if (left < fewest) { fewest = left; bestNode = idx; bestAt = System.currentTimeMillis() }
                     val score = ctx.h(tmp, informed = true)
                     while (byScore.size <= score) byScore += IntArrayList()
                     byScore[score].add(idx)
@@ -427,7 +448,7 @@ class PuzzleSolver(
             }
             layer = next
         }
-        return SearchOutcome(null, expanded, exhausted = false)
+        return giveUp()
     }
 
     /** Turns the drags leading to [end] into slides around the blocks in the way (see [StateStore.path]). */
@@ -462,6 +483,11 @@ class PuzzleSolver(
         val BEAM_WIDTHS = intArrayOf(200, 800)
         const val LONG_SOLUTION = 40
         const val ICE_ATTEMPT_MS = 4_000L
+        const val ICE_BEAM_MS = 1_500L
+        const val ICE_EXTRA_MS = 500L
+        const val ICE_IDLE_MS = 250L
+        val ICE_BEAM_WIDTHS = intArrayOf(40, 200)
+        const val NO_BOUND = 1_000
     }
 
     // ---------------------------------------------------------------- move encoding

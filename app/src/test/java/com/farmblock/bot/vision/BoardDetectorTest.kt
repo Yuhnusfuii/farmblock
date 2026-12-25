@@ -307,7 +307,7 @@ class BoardDetectorTest {
     @Test
     fun detectionDoesNotDependOnResolution() {
         for (name in listOf(
-            "bug_level27_wide_gates", "bug_level24_notch_top", "bug_level23_diamond_board", "bug_level20_notched_board", "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
+            "bug_level30_big_ice_board", "bug_level27_wide_gates", "bug_level24_notch_top", "bug_level23_diamond_board", "bug_level20_notched_board", "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
             "bug_level13_touching_blocks", "bug_level10_colors", "bug_level9_timeout_after_2_steps",
         )) {
             val img = loadDoc("$name.jpg") ?: continue
@@ -328,7 +328,7 @@ class BoardDetectorTest {
     @Test
     fun gatesSurviveSmallBoardRectErrors() {
         for (name in listOf(
-            "bug_level27_wide_gates", "bug_level24_notch_top", "bug_level23_diamond_board", "bug_level20_notched_board", "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
+            "bug_level30_big_ice_board", "bug_level27_wide_gates", "bug_level24_notch_top", "bug_level23_diamond_board", "bug_level20_notched_board", "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
             "bug_level13_touching_blocks", "bug_level10_colors", "bug_level9_timeout_after_2_steps",
         )) {
             val img = loadDoc("$name.jpg") ?: continue
@@ -476,6 +476,30 @@ class BoardDetectorTest {
             val res = PuzzleSolver().solve(got)
             assertTrue(res.message, res.solved)
             assertEquals("all visible blocks leave", 3, res.moves.count { it.isExit })
+        }
+    }
+
+    /** Level 30: 12 rows were counted as 11, because lines in the middle are 0.27 cell off an even grid. */
+    @Test
+    fun largestBoardIsReadWithAnyGridSetting() {
+        val img = loadDoc("bug_level30_big_ice_board.jpg")
+        assumeTrue("phone screenshot not found", img != null)
+        for (spec in listOf("Auto", "6x6", "5x5", "7x7", "8x8", "7x8")) {
+            val got = BoardDetector().detect(img!!, GridSpec.parse(spec))!!.boardState
+            assertEquals(
+                spec, "YRRbbVVG\nY.####.G\nYY#II#GG\n..#II#..\nB.#I.#.P\nBIIICC.P\nB.OOIIIP\n..#.I#..\nOO#BY#GG\n.O#BY#GG\nb.####PP\nbbggRR.P",
+                got.toAscii(),
+            )
+            assertEquals(17, got.blocks.count { !it.isFixed })
+            assertEquals(
+                setOf(
+                    Gate(Edge.TOP, 0, 2, BlockColor.YELLOW), Gate(Edge.TOP, 6, 2, BlockColor.DARK_GREEN),
+                    Gate(Edge.BOTTOM, 0, 2, BlockColor.RED), Gate(Edge.BOTTOM, 6, 2, BlockColor.LIGHT_GREEN),
+                    Gate(Edge.LEFT, 1, 3, BlockColor.ORANGE), Gate(Edge.LEFT, 5, 2, BlockColor.LIGHT_BLUE), Gate(Edge.LEFT, 8, 3, BlockColor.BLUE),
+                    Gate(Edge.RIGHT, 1, 3, BlockColor.PINK), Gate(Edge.RIGHT, 5, 2, BlockColor.PURPLE), Gate(Edge.RIGHT, 8, 3, BlockColor.CYAN),
+                ),
+                got.gates.toSet(),
+            )
         }
     }
 

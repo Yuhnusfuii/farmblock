@@ -42,9 +42,11 @@ data class DetectedBoard(
         val growth = scale(gridRect.bottom) / scale(gridRect.top)
         val t = (r / boardState.rows).toFloat()
         val y = gridRect.top + gridRect.height * t / (growth - (growth - 1) * t)
-        val x = boardRect.centerX + (gridRect.left + c.toFloat() * cellWidth - boardRect.centerX) * scale(y)
-        return x to y
+        return columnX(c.toFloat(), y) to y
     }
+
+    /** Screen x of grid column [c] at height [y]. */
+    fun columnX(c: Float, y: Float): Float = boardRect.centerX + (gridRect.left + c * cellWidth - boardRect.centerX) * scale(y)
 
     /**
      * Point to touch when dragging a block: center of the block cell closest to its centroid

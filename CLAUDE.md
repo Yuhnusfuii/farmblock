@@ -168,6 +168,14 @@ These each fixed a real bug. Do not "simplify" them away.
 19. **`BoardDetector.detect` returns null below `MIN_CONFIDENCE`**: popups have a big frame too, and "time up"
     (`docs/popup_time_up.jpg`) was read as a board. It contains buttons that cost money: never drag on it.
 
+20. **`analyzeGrid` works on a flattened picture (`Perspective.flatten`)**, and `autoGrid` measures along the same
+    perspective lines (averages per line, so a grid with twice the lines doesn't win). Lines in the middle are off an
+    even grid by 0.1 cell on 7 rows but 0.27 on 12: level 30 (8x12) was read as 8x11. Don't sample `screen` with
+    even-grid coordinates. Test: `docs/bug_level30_big_ice_board.jpg` (also the first real picture of ice).
+
+21. **With ice on the board, plan quickly** (`solveAroundIce`: partial `dragBeam`, stops when it finds nothing
+    better): the first ice breaks after a few exits and everything is planned again. The full search took 20 s.
+
 `BotEngineTest` plays whole levels with the real engine on a simulated game (`BotEngine.Device`). Use it to
 reproduce loops and timing problems; its physics are an assumption, so it doesn't replace a phone.
 

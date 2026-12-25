@@ -47,7 +47,7 @@ class BoardShapesTest {
     @Test
     fun mirroredScreenshotsGiveMirroredBoards() {
         for (name in listOf(
-            "bug_level24_notch_top", "bug_level23_diamond_board", "bug_level20_notched_board", "bug_level19_layers_greens",
+            "bug_level30_big_ice_board", "bug_level27_wide_gates", "bug_level24_notch_top", "bug_level23_diamond_board", "bug_level20_notched_board", "bug_level19_layers_greens",
             "bug_level15_layered_blocks", "bug_level14_colors_arrows", "bug_level13_touching_blocks", "bug_level10_colors",
         )) {
             val img = loadDoc("$name.jpg") ?: continue
@@ -101,15 +101,23 @@ class BoardShapesTest {
         val cell = minOf(804f / (cols + 2 * f), 1150f / (rows + 2 * f))
         val left = (w - cols * cell) / 2
         val top = 1000 - rows * cell / 2
-        val halfWidth = (cols / 2f + f) * cell
         val px = IntArray(w * h) { i -> if ((i / 7 + i / w / 5) % 11 == 0) 0xFF5F6D2F.toInt() else 0xFF677538.toInt() }
 
-        // fills a rectangle given in grid units, leaning outwards like the game's perspective
+        // The game's perspective: lower rows are wider and taller.
+        val widening = 0.081f / w
+        fun scale(y: Float) = 1 + widening * (y - (top - f * cell + 0.4f * (rows + 2 * f) * cell))
+        val growth = scale(top + rows * cell) / scale(top)
+        fun y(r: Float): Int {
+            // the outer frame is equally thick at the top and at the bottom (measured: 0.38-0.43 cell)
+            if (r < 0 || r > rows) return (top + r * cell).toInt()
+            val t = r / rows
+            return (top + rows * cell * t / (growth - (growth - 1) * t)).toInt()
+        }
+
+        // fills a rectangle given in grid units
         fun fill(r0: Float, c0: Float, r1: Float, c1: Float, color: Int) {
-            for (y in (top + r0 * cell).toInt() until (top + r1 * cell).toInt()) {
-                val pivot = top - f * cell + 0.4f * (rows + 2 * f) * cell
-                val stretch = 1 + 0.081f * halfWidth / w * (y - pivot) / halfWidth
-                fun x(c: Float) = (w / 2f + (left + c * cell - w / 2f) * stretch).toInt()
+            for (y in y(r0) until y(r1)) {
+                fun x(c: Float) = (w / 2f + (left + c * cell - w / 2f) * scale(y.toFloat())).toInt()
                 for (x in x(c0) until x(c1)) px[y * w + x] = 0xFF000000.toInt() or color
             }
         }

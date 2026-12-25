@@ -1,5 +1,6 @@
 package com.farmblock.bot.vision
 
+import com.farmblock.bot.solver.BlockColor
 import com.farmblock.bot.solver.BoardState
 import java.io.File
 
@@ -9,28 +10,21 @@ object Screens {
     fun render(img: PixelImage, d: DetectedBoard, state: BoardState): PixelImage {
         val g = d.gridRect
         val cw = d.cellWidth
-        val ch = d.cellHeight
-        val outer = d.boardRect
         val px = img.pixels.copyOf()
-        val lean = 0.081f * (outer.width / 2) / img.width
-        // image x of grid column c at height y (perspective)
-        fun x(c: Float, y: Int): Int {
-            val spread = lean * (y - (outer.top + 0.4f * outer.height))
-            return (outer.centerX + (g.left + c * cw - outer.centerX) * (1 + 2 * spread / outer.width)).toInt()
-        }
-        // image y of grid row r: lower rows are taller, so lines in the middle are up to ~0.1 cell (7 rows) higher
-        val n = state.rows
-        val bend = 0.1f * n * n / 49f
-        fun yOf(r: Float) = g.top + (r - bend * 4 * r * (n - r) / (n * n)) * ch
+        fun x(c: Float, y: Int): Int = d.columnX(c, y.toFloat()).toInt()
+        fun yOf(r: Float) = d.toScreen(r.toDouble(), 0.0).second
         fun rows(r: Float, height: Float) = yOf(r).toInt()..yOf(r + height).toInt()
 
         val before = d.boardState.blocks.filter { !it.isFixed }
-        for (b in before) for (c in b.cells) for (y in rows(c.r - 0.06f, 1.08f)) if (y >= g.top) {
+        // broken ice is replaced by floor, too; the block that was in it is drawn below
+        fun ice(b: BoardState) = b.blocks.filter { it.color == BlockColor.ICE }.flatMap { it.cells }.toSet()
+        for (c in before.flatMap { it.cells } + (ice(d.boardState) - ice(state))) for (y in rows(c.r - 0.06f, 1.08f)) if (y >= g.top) {
             for (xx in x(maxOf(c.c - 0.02f, 0f), y)..x(minOf(c.c + 1.02f, state.cols.toFloat()), y)) px[y * img.width + xx] = 0xFF7F5034.toInt()
         }
         for (b in state.blocks) if (!b.isFixed) {
-            val old = before.first { it.id == b.id }
-            val peeled = old.inner != null && b.inner == null
+            val thawed = before.none { it.id == b.id }
+            val old = before.firstOrNull { it.id == b.id } ?: b
+            val peeled = thawed || (old.inner != null && b.inner == null)
             for (c in b.cells.sortedBy { it.r }) for (y in rows(c.r - 0.04f, 1.02f)) {
                 val fy = (y - yOf(c.r.toFloat())) / (yOf(c.r + 1f) - yOf(c.r.toFloat())) // 0..1 inside the cell
                 val oldY = yOf(c.r + fy - (b.minR - old.minR)).toInt()
