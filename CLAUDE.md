@@ -96,7 +96,8 @@ These each fixed a real bug. Do not "simplify" them away.
    same-colored blocks are only ~13-20% darker, and perspective shifts them up to ~0.18 cell off the uniform
    grid; a deep-dip rule or a narrow band merges blocks → unsolvable. Per-line minima are not enough either:
    the animal faces also contain dark pixels. Brightness = mean RGB, because HSV value saturates on light
-   colors (two touching light blue blocks, level 19). `detectionDoesNotDependOnResolution` guards the margins.
+   colors (two touching light blue blocks, level 19). It is relative to the DARKER side of the boundary: the
+   pale patch on one arm of an L made the plain body look like a seam (`docs/bug_level24_notch_top.jpg`). `detectionDoesNotDependOnResolution` guards the margins.
    Tests: `docs/bug_level9_timeout_after_2_steps.jpg`,
    `docs/bug_level13_touching_blocks.jpg`.
 

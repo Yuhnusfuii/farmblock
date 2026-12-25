@@ -297,7 +297,7 @@ class BotEngine(
                 MoveResult.Unchanged -> {
                     remaining = null
                     ui.board(detected, state, move)
-                    ui.status("❌ $move didn't move after ${AUTO_RETRIES + 1} tries — increase Drag Duration")
+                    ui.status("❌ $move didn't move after ${AUTO_RETRIES + 1} tries — đọc nhầm khối hoặc kéo quá nhanh / misread block or drag too fast")
                     return
                 }
                 MoveResult.Lost -> {

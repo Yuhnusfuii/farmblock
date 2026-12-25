@@ -307,7 +307,7 @@ class BoardDetectorTest {
     @Test
     fun detectionDoesNotDependOnResolution() {
         for (name in listOf(
-            "bug_level23_diamond_board", "bug_level20_notched_board", "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
+            "bug_level24_notch_top", "bug_level23_diamond_board", "bug_level20_notched_board", "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
             "bug_level13_touching_blocks", "bug_level10_colors", "bug_level9_timeout_after_2_steps",
         )) {
             val img = loadDoc("$name.jpg") ?: continue
@@ -328,7 +328,7 @@ class BoardDetectorTest {
     @Test
     fun gatesSurviveSmallBoardRectErrors() {
         for (name in listOf(
-            "bug_level23_diamond_board", "bug_level20_notched_board", "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
+            "bug_level24_notch_top", "bug_level23_diamond_board", "bug_level20_notched_board", "bug_level19_layers_greens", "bug_level15_layered_blocks", "bug_level14_colors_arrows",
             "bug_level13_touching_blocks", "bug_level10_colors", "bug_level9_timeout_after_2_steps",
         )) {
             val img = loadDoc("$name.jpg") ?: continue
@@ -432,6 +432,25 @@ class BoardDetectorTest {
         val blue = got.blocks.first { it.color == BlockColor.BLUE }.translated(0, 2)
         val (x, _) = d.exitPoint(blue, Edge.RIGHT, 0.5f)
         assertEquals(d.gridRect.left + 5.5f * d.cellWidth, x, 1f)
+    }
+
+    /**
+     * Regression for "Block#6 DOWN 1 didn't move": the pale patch on one arm of the right red L made its other
+     * arm look like a seam, so the L was read as two blocks.
+     */
+    @Test
+    fun palePatchIsNotASeam() {
+        val img = loadDoc("bug_level24_notch_top.jpg")
+        assumeTrue("phone screenshot not found", img != null)
+        val got = BoardDetector().detect(img!!, GridSpec.AUTO)!!.boardState
+        assertEquals("BBXXX.G\nB..#VV.\nRRCOV..\nRVCGCRR\n.V.GC.R\nOVggCOO\nBB.g.OO", got.toAscii())
+        val red = got.blocks.filter { it.color == BlockColor.RED }.map { it.cells.toSet() }.toSet()
+        assertEquals(setOf(setOf(Cell(2, 0), Cell(2, 1), Cell(3, 0)), setOf(Cell(3, 5), Cell(3, 6), Cell(4, 6))), red)
+        assertEquals("touching orange blocks stay apart", 4, got.blocks.count { it.color == BlockColor.ORANGE })
+        assertEquals(15, got.blocks.count { !it.isFixed })
+        val res = PuzzleSolver().solve(got)
+        println("LEVEL24 ${res.message} ${res.moves.size} moves ${res.timeMs} ms")
+        assertTrue(res.message, res.solved)
     }
 
     @Test

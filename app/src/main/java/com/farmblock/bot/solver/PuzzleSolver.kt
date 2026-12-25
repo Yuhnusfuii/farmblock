@@ -15,7 +15,7 @@ package com.farmblock.bot.solver
  *  - Goal: every non-fixed block has exited.
  *
  * Search (anytime):
- *  - Phase 1 (fast): weighted A* (f = g + 3·h') with an informed, inadmissible heuristic h' that also
+ *  - Phase 1 (fast): weighted A* (f = g + 5·h'; weight 3 took twice as long on level 24) with an informed, inadmissible heuristic h' that also
  *    counts blockers. Finds *a* solution in a few thousand states even on large levels.
  *  - Phase 2 (improve): beam searches of growing width, layered by move count, then a small plain A* on
  *    the admissible heuristic h = Σ (1 + slides to a matching gate, see [exitDistances]). All are bounded by the
@@ -35,8 +35,11 @@ package com.farmblock.bot.solver
  */
 class PuzzleSolver(
     private val maxStates: Int = 3_000_000,
-    private val timeoutMs: Long = 8_000,
-    /** Wall-clock budget for phase 2 (improving the first solution). */
+    private val timeoutMs: Long = 20_000,
+    /**
+     * Wall-clock budget for phase 2 (improving the first solution) up to [LONG_SOLUTION] moves; longer ones
+     * get proportionally more, because playing a needless move takes over a second.
+     */
     private val improveMs: Long = 2_000,
     /** State budget for the phase-2 search that can prove optimality (only succeeds on small boards). */
     private val improveBudget: Int = 20_000,
@@ -60,7 +63,7 @@ class PuzzleSolver(
         val out = ArrayList<Move>()
         for (i in ctx.movable) {
             if (pos[i] < 0) continue
-            for (g in ctx.gatesFor[i]) if (ctx.canExit(i, pos[i], g, occ)) out += Move(ctx.blocks[i].id, 0, 0, g.edge)
+            for ((k, g) in ctx.gatesFor[i].withIndex()) if (ctx.canExit(i, pos[i], k, occ)) out += Move(ctx.blocks[i].id, 0, 0, g.edge)
             ctx.forEachSlide(i, pos[i], occ) { dr, dc -> out += Move(ctx.blocks[i].id, dr, dc) }
         }
         return out
@@ -103,7 +106,7 @@ class PuzzleSolver(
         val deadline = start + timeoutMs
 
         // ---- phase 1: fast weighted A*
-        val first = search(ctx, gWeight = 1, hWeight = 3, informed = true, budget = maxStates, deadline = deadline, shouldStop = shouldStop)
+        val first = search(ctx, gWeight = 1, hWeight = 5, informed = true, budget = maxStates, deadline = deadline, shouldStop = shouldStop)
         var expanded = first.expanded
         if (first.moves == null) {
             val ms = System.currentTimeMillis() - start
@@ -118,7 +121,7 @@ class PuzzleSolver(
         // ---- phase 2: improve, bounded by the best length found so far
         var best: List<Move> = first.moves
         var optimal = false
-        val improveDeadline = minOf(deadline, System.currentTimeMillis() + improveMs)
+        val improveDeadline = minOf(deadline, System.currentTimeMillis() + improveMs * maxOf(best.size, LONG_SOLUTION) / LONG_SOLUTION)
         for (width in BEAM_WIDTHS) {
             if (System.currentTimeMillis() >= improveDeadline || shouldStop()) break
             val r = beam(ctx, width, bound = best.size, deadline = improveDeadline, shouldStop = shouldStop)
@@ -212,8 +215,8 @@ class PuzzleSolver(
                 ctx.canonicalize(tmp)
                 val existing = store.find(tmp)
                 if (existing >= 0 && store.g(existing) <= ng) return
-                val hAdm = ctx.h(tmp, informed = false)
-                if (ng + hAdm >= bound) return
+                val hAdm = if (informed && bound == Int.MAX_VALUE) 0 else ctx.h(tmp, informed = false)
+                if (bound != Int.MAX_VALUE && ng + hAdm >= bound) return
                 val f = gWeight * ng + hWeight * (if (informed) ctx.h(tmp, informed = true) else hAdm)
                 val move = encodeMove(blockIdx, dr, dc, edgeOrd)
                 if (existing >= 0) {
@@ -228,8 +231,8 @@ class PuzzleSolver(
             var exited = false
             loop@ for (i in ctx.movable) {
                 if (pos[i] < 0 || ctx.innerOf[i] >= 0) continue
-                for (gate in ctx.gatesFor[i]) {
-                    if (ctx.canExit(i, pos[i], gate, occ)) {
+                for ((k, gate) in ctx.gatesFor[i].withIndex()) {
+                    if (ctx.canExit(i, pos[i], k, occ)) {
                         push(i, 0, 0, gate.edge.ordinal); exited = true; break@loop
                     }
                 }
@@ -238,8 +241,8 @@ class PuzzleSolver(
 
             for (i in ctx.movable) {
                 if (pos[i] < 0) continue
-                if (ctx.innerOf[i] >= 0) for (gate in ctx.gatesFor[i]) {
-                    if (ctx.canExit(i, pos[i], gate, occ)) push(i, 0, 0, gate.edge.ordinal)
+                if (ctx.innerOf[i] >= 0) for ((k, gate) in ctx.gatesFor[i].withIndex()) {
+                    if (ctx.canExit(i, pos[i], k, occ)) push(i, 0, 0, gate.edge.ordinal)
                 }
                 ctx.forEachSlide(i, pos[i], occ) { dr, dc -> push(i, dr, dc, -1) }
             }
@@ -288,14 +291,14 @@ class PuzzleSolver(
                 var exited = false
                 loop@ for (i in ctx.movable) {
                     if (pos[i] < 0 || ctx.innerOf[i] >= 0) continue
-                    for (gate in ctx.gatesFor[i]) if (ctx.canExit(i, pos[i], gate, occ)) {
+                    for ((k, gate) in ctx.gatesFor[i].withIndex()) if (ctx.canExit(i, pos[i], k, occ)) {
                         push(i, 0, 0, gate.edge.ordinal); exited = true; break@loop
                     }
                 }
                 if (!exited) for (i in ctx.movable) {
                     if (pos[i] < 0) continue
-                    if (ctx.innerOf[i] >= 0) for (gate in ctx.gatesFor[i]) {
-                        if (ctx.canExit(i, pos[i], gate, occ)) push(i, 0, 0, gate.edge.ordinal)
+                    if (ctx.innerOf[i] >= 0) for ((k, gate) in ctx.gatesFor[i].withIndex()) {
+                        if (ctx.canExit(i, pos[i], k, occ)) push(i, 0, 0, gate.edge.ordinal)
                     }
                     ctx.forEachSlide(i, pos[i], occ) { dr, dc -> push(i, dr, dc, -1) }
                 }
@@ -314,6 +317,7 @@ class PuzzleSolver(
     private companion object {
         /** Beam widths tried in order; each one is bounded by the best solution so far. */
         val BEAM_WIDTHS = intArrayOf(200, 800)
+        const val LONG_SOLUTION = 40
     }
 
     // ---------------------------------------------------------------- move encoding
@@ -448,24 +452,40 @@ class PuzzleSolver(
         private val seenStamp = IntArray(n)
         private var stamp = 0
 
-        /** Minimum number of distinct blocks in the way between block i and any matching gate edge. */
+        /** Cells between a block at some position and a gate; the block can only exit if it is [inFront]. */
+        private class Sweep(val inFront: Boolean, val cells: IntArray)
+
+        /** Sweeps to every gate in [gatesFor] by block and position; computed once, this is the hottest data. */
+        private val sweeps = Array(n) { arrayOfNulls<Array<Sweep>>(rows * cols) }
+
+        private fun sweepsOf(i: Int, p: Int): Array<Sweep> = sweeps[i][p] ?: Array(gatesFor[i].size) { k ->
+            val g = gatesFor[i][k]
+            val own = HashSet<Int>()
+            for (j in offR[i].indices) own += (p / cols + offR[i][j]) * cols + p % cols + offC[i][j]
+            val cells = LinkedHashSet<Int>()
+            for (cell in own) {
+                var r = cell / cols + g.edge.dr
+                var c = cell % cols + g.edge.dc
+                while (r in 0 until rows && c in 0 until cols && g.isInside(r, c, rows, cols)) {
+                    cells += r * cols + c
+                    r += g.edge.dr; c += g.edge.dc
+                }
+            }
+            Sweep(inFront(i, p, g), (cells - own).toIntArray())
+        }.also { sweeps[i][p] = it }
+
+        /** Minimum number of distinct blocks in the way between block i and any matching gate. */
         private fun minBlockers(i: Int, p: Int, occ: IntArray): Int {
-            val r0 = p / cols
-            val c0 = p % cols
             var best = Int.MAX_VALUE
-            for (g in gatesFor[i]) {
+            for (sweep in sweepsOf(i, p)) {
                 if (++stamp == Int.MAX_VALUE) { seenStamp.fill(0); stamp = 1 }
                 var seen = 0
-                for (j in offR[i].indices) {
-                    var rr = r0 + offR[i][j] + g.edge.dr
-                    var cc = c0 + offC[i][j] + g.edge.dc
-                    while (g.isInside(rr, cc, rows, cols) && rr in 0 until rows && cc in 0 until cols) {
-                        val o = occ[rr * cols + cc]
-                        if (o != -1 && o != i && seenStamp[o] != stamp) { seenStamp[o] = stamp; seen++ }
-                        rr += g.edge.dr; cc += g.edge.dc
-                    }
+                for (cell in sweep.cells) {
+                    val o = occ[cell]
+                    if (o != -1 && seenStamp[o] != stamp) { seenStamp[o] = stamp; if (++seen >= best) break }
                 }
                 if (seen < best) best = seen
+                if (best == 0) break
             }
             return if (best == Int.MAX_VALUE) 0 else best
         }
@@ -507,22 +527,11 @@ class PuzzleSolver(
             }
         }
 
-        fun canExit(i: Int, p: Int, gate: Gate, occ: IntArray): Boolean {
-            val r0 = p / cols
-            val c0 = p % cols
-            val edge = gate.edge
-            if (!inFront(i, p, gate)) return false
-            for (j in offR[i].indices) {
-                val r = r0 + offR[i][j]
-                val c = c0 + offC[i][j]
-                var rr = r + edge.dr
-                var cc = c + edge.dc
-                while (gate.isInside(rr, cc, rows, cols)) {
-                    val o = occ[rr * cols + cc]
-                    if (o != -1 && o != i) return false
-                    rr += edge.dr; cc += edge.dc
-                }
-            }
+        /** True if block i at p can leave through its k-th gate ([gatesFor]) right now. */
+        fun canExit(i: Int, p: Int, k: Int, occ: IntArray): Boolean {
+            val sweep = sweepsOf(i, p)[k]
+            if (!sweep.inFront) return false
+            for (cell in sweep.cells) if (occ[cell] != -1) return false
             return true
         }
 

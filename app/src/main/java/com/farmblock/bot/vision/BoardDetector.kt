@@ -592,14 +592,13 @@ class BoardDetector(
         // two neighboring samples must be dark, so 1-px compression fringes don't count
         val seam = (0..profile.size - 2).minOf { max(profile[it], profile[it + 1]) }
 
-        val body = ArrayList<Float>()
-        for (t in ts) for (k in 0..6) {
-            val f = SEAM_SEARCH + 0.04f * k
-            for (value in floatArrayOf(v(f, t), v(-f, t))) if (value <= 1f) body += value
-        }
-        if (body.isEmpty()) return 1f
-        body.sort()
-        return seam / max(body[body.size / 2], 0.01f)
+        // Body brightness = the darker side's: the pale patch painted on a block can fill one side, and
+        // compared with that the plain body next to it looks like a seam (level 24).
+        val body = listOf(-1, 1).mapNotNull { side ->
+            val values = ts.flatMap { t -> (0..6).map { v(side * (SEAM_SEARCH + 0.04f * it), t) } }.filter { it <= 1f }.sorted()
+            values.getOrNull(values.size / 2)
+        }.minOrNull() ?: return 1f
+        return seam / max(body, 0.01f)
     }
 
     /**
@@ -869,7 +868,7 @@ class BoardDetector(
 
         // seam between touching same-colored blocks
         private const val SEAM_LINES = 7
-        private const val SEAM_MAX_REL = 0.90f    // phone screenshots at 5 sizes: seams ≤ 0.87, block interiors ≥ 0.94
+        private const val SEAM_MAX_REL = 0.92f    // phone screenshots at 5 sizes: seams ≤ 0.87, block interiors ≥ 0.97
         private const val SEAM_SEARCH = 0.26f       // how far from the grid line a boundary may be (cells)
         private const val SEAM_STEP = 0.02f
 

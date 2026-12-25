@@ -47,7 +47,7 @@ class BoardShapesTest {
     @Test
     fun mirroredScreenshotsGiveMirroredBoards() {
         for (name in listOf(
-            "bug_level23_diamond_board", "bug_level20_notched_board", "bug_level19_layers_greens",
+            "bug_level24_notch_top", "bug_level23_diamond_board", "bug_level20_notched_board", "bug_level19_layers_greens",
             "bug_level15_layered_blocks", "bug_level14_colors_arrows", "bug_level13_touching_blocks", "bug_level10_colors",
         )) {
             val img = loadDoc("$name.jpg") ?: continue
